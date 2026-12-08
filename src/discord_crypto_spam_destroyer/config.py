@@ -13,6 +13,13 @@ OpenAIImageDetail = Literal["low", "high"]
 UNSET = object()
 
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+# Phone screenshots are tall. Shrunk to 512px on the long side and sent at low
+# detail, a 1224x2992 poe2db page reached the model 209px wide, too small to read
+# the address bar, and the model guessed "crypto casino domain" in 38% of runs.
+# At 1536px and high detail the same image was never flagged and known scams
+# were all still caught, for about 0.15s and 1,200 input tokens more per image.
+DEFAULT_OPENAI_IMAGE_DETAIL = "high"
+DEFAULT_OPENAI_MAX_IMAGE_DIM = 1536
 
 MULTI_SERVER_ALLOWED_KEYS = {
     "openai_api_key",
@@ -529,8 +536,8 @@ def load_settings() -> Settings:
         discord_token=discord_token,
         openai_api_key=openai_api_key,
         openai_model=_env("OPENAI_MODEL", DEFAULT_OPENAI_MODEL),
-        openai_image_detail=_parse_openai_image_detail(_env("OPENAI_IMAGE_DETAIL", "low")),
-        openai_max_image_dim=_env_int("OPENAI_MAX_IMAGE_DIM", 512),
+        openai_image_detail=_parse_openai_image_detail(_env("OPENAI_IMAGE_DETAIL", DEFAULT_OPENAI_IMAGE_DETAIL)),
+        openai_max_image_dim=_env_int("OPENAI_MAX_IMAGE_DIM", DEFAULT_OPENAI_MAX_IMAGE_DIM),
         min_image_count=_env_int("MIN_IMAGE_COUNT", 3),
         max_images_to_analyze=_env_int("MAX_IMAGES_TO_ANALYZE", 4),
         parallel_image_classification=_env_bool("PARALLEL_IMAGE_CLASSIFICATION", True),

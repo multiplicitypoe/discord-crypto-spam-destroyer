@@ -105,8 +105,8 @@ Optional (defaults shown):
 - `OPENAI_API_KEY` - **Highly recommended**. OpenAI key for vision classification.
 - `OPENAI_MODEL` (gpt-6-luna) - model for image classification. `gpt-4.x` models run at temperature 0. `gpt-5` and `gpt-6` models run with reasoning effort `none`.
 - `OPENAI_REASONING_EFFORT` (none) - reasoning effort for `gpt-5` and `gpt-6` models. Leave it at `none` unless you switch to a model that does not accept it.
-- `OPENAI_IMAGE_DETAIL` (low) - OpenAI vision detail level. `low` is faster/cheaper; `high` can be slower but more accurate on tiny text.
-- `OPENAI_MAX_IMAGE_DIM` (512) - resizes images before sending to OpenAI; lower sizes are faster/cheaper, `0` disables resizing.
+- `OPENAI_IMAGE_DETAIL` (high) - OpenAI vision detail level. `low` squeezes the image into 512px, which leaves the text in a phone screenshot unreadable, and the model then guesses at what a page is. That kicked a member for a poe2db screenshot.
+- `OPENAI_MAX_IMAGE_DIM` (1536) - longest side an image is resized to before it goes to OpenAI. Tall screenshots need the room to keep their text readable. `0` disables resizing.
 - `HASH_ONLY_MODE` (false) - skip OpenAI and use hash denylist only.
 - `MIN_IMAGE_COUNT` (3) - min images required before OpenAI is called. Hash checks still run on any message with images. Channels in `FULL_SCAN_CHANNELS` are exempt.
 - `MAX_IMAGES_TO_ANALYZE` (4) - cap on images analyzed per message.
