@@ -14,7 +14,10 @@ from discord_crypto_spam_destroyer.models import VisionResult
 from discord_crypto_spam_destroyer.utils.image import DownloadedImage
 from discord_crypto_spam_destroyer.discord_ui.mod_report import (
     ADD_HASHES_ID,
+    FALSE_POSITIVE_ID,
     RETIRED_BUTTON_IDS,
+    button_ids,
+    gallery_urls,
     HashActions,
     LegacyReportView,
     ReportCard,
@@ -920,6 +923,7 @@ class CryptoSpamBot(discord.Client):
         records = self.report_store.load_reports()
         restored = 0
         stale_cards: list[tuple[discord.Message, discord.ui.View | None]] = []
+        cards_missing_false_positive: list[tuple[discord.Message, discord.ui.View]] = []
         for record in records:
             channel = await self._fetch_channel(record.channel_id)
             if not channel:
@@ -941,6 +945,10 @@ class CryptoSpamBot(discord.Client):
                 # The view only routes the button press; the card is redrawn
                 # from the clicked message, so no images are needed here.
                 self.add_view(ReportCard(record.card, [], actions), message_id=record.message_id)
+                if FALSE_POSITIVE_ID not in button_ids(report_message):
+                    # Posted before the button existed. Redraw it with its images.
+                    redrawn = ReportCard(record.card, gallery_urls(report_message), actions)
+                    cards_missing_false_positive.append((report_message, redrawn))
             else:
                 legacy = LegacyReportView(actions)
                 self.add_view(legacy, message_id=record.message_id)
@@ -958,6 +966,19 @@ class CryptoSpamBot(discord.Client):
             logger.info("Restored %s report views", restored)
         if stale_cards:
             asyncio.create_task(self._strip_retired_buttons(stale_cards))
+        if cards_missing_false_positive:
+            asyncio.create_task(self._add_false_positive_buttons(cards_missing_false_positive))
+
+    async def _add_false_positive_buttons(self, cards: list[tuple[discord.Message, discord.ui.View]]) -> None:
+        """Give cards posted before the False positive button existed the button."""
+        added = 0
+        for card, view in cards:
+            try:
+                await card.edit(view=view)
+                added += 1
+            except discord.HTTPException:
+                logger.exception("Could not add the False positive button to card %s", card.id)
+        logger.info("Added the False positive button to %s older cards", added)
 
     async def _strip_retired_buttons(
         self, cards: list[tuple[discord.Message, discord.ui.View | None]]

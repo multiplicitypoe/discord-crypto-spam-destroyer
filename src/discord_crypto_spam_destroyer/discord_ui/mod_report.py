@@ -1,10 +1,15 @@
 """The report card a moderator sees after the bot acts on a post.
 
 It is an informative card built with Discord's components v2: what was removed,
-how fast, why, and the images. The only button is "Add hashes", shown when some
-of the post's images are not on the denylist yet. Moderators pressed it about
-160 times in seven months. Kick and Ban were never pressed in 933 cards, and
-Dismiss only ever marked a card that had nothing left to do, so they are gone.
+how fast, why, and the images. "Add hashes" shows when some of the post's
+images are not on the denylist yet. Moderators pressed it about 160 times in
+seven months. Kick and Ban were never pressed in 933 cards, and Dismiss only
+ever marked a card that had nothing left to do, so they are gone.
+
+"False positive" is on every card. The scan once kicked a member for two poe2db
+screenshots, and that card still offered to put both on the denylist, where they
+would have banned the next person to post them. Pressing it takes the Add hashes
+button away and greys the card out.
 """
 from __future__ import annotations
 
@@ -22,11 +27,14 @@ from discord_crypto_spam_destroyer.utils.image import DownloadedImage
 logger = logging.getLogger("discord_crypto_spam_destroyer")
 
 ADD_HASHES_ID = "report_add_hashes"
+FALSE_POSITIVE_ID = "report_false_positive"
+CARD_BUTTON_IDS = frozenset({ADD_HASHES_ID, FALSE_POSITIVE_ID})
 # Buttons on the older embed cards, stripped from them when the bot restarts.
 RETIRED_BUTTON_IDS = frozenset({"report_kick", "report_ban", "report_ignore"})
 
 ACCENT_REMOVED = discord.Colour.red()
 ACCENT_REVIEW = discord.Colour.orange()
+ACCENT_FALSE_POSITIVE = discord.Colour.dark_grey()
 
 
 def hash_add_label(new_count: int) -> str:
@@ -169,23 +177,40 @@ class ReportCard(ui.LayoutView):
         if note:
             children.append(ui.Separator())
             children.append(ui.TextDisplay(note))
-        elif card.get("suggestion"):
-            children.append(ui.Separator())
-            children.append(ui.TextDisplay(f"**To do:** {card['suggestion']}"))
-            if actions is not None and actions.new_hashes != 0:
-                label = hash_add_label(actions.new_hashes) if actions.new_hashes else "Add hashes"
-                button: ui.Button = ui.Button(
-                    label=label, style=discord.ButtonStyle.primary, custom_id=ADD_HASHES_ID
+        else:
+            buttons: list[ui.Button] = []
+            if card.get("suggestion"):
+                children.append(ui.Separator())
+                children.append(ui.TextDisplay(f"**To do:** {card['suggestion']}"))
+                if actions is not None and actions.new_hashes != 0:
+                    label = hash_add_label(actions.new_hashes) if actions.new_hashes else "Add hashes"
+                    add: ui.Button = ui.Button(
+                        label=label, style=discord.ButtonStyle.primary, custom_id=ADD_HASHES_ID
+                    )
+                    add.callback = self._add_hashes
+                    buttons.append(add)
+            if actions is not None:
+                wrong: ui.Button = ui.Button(
+                    label="False positive", style=discord.ButtonStyle.secondary, custom_id=FALSE_POSITIVE_ID
                 )
-                button.callback = self._add_hashes
-                children.append(ui.ActionRow(button))
+                wrong.callback = self._false_positive
+                buttons.append(wrong)
+            if buttons:
+                if not card.get("suggestion"):
+                    children.append(ui.Separator())
+                children.append(ui.ActionRow(*buttons))
 
-        accent = ACCENT_REVIEW if card.get("needs_review") else ACCENT_REMOVED
+        if card.get("false_positive"):
+            accent = ACCENT_FALSE_POSITIVE
+        elif card.get("needs_review"):
+            accent = ACCENT_REVIEW
+        else:
+            accent = ACCENT_REMOVED
         self.add_item(ui.Container(*children, accent_colour=accent))
 
     @property
     def has_button(self) -> bool:
-        return any(getattr(item, "custom_id", None) == ADD_HASHES_ID for item in self.walk_children())
+        return any(getattr(item, "custom_id", None) in CARD_BUTTON_IDS for item in self.walk_children())
 
     async def _add_hashes(self, interaction: discord.Interaction) -> None:
         if self.actions is None or not await _is_mod(interaction, self.actions.mod_role_id):
@@ -198,6 +223,48 @@ class ReportCard(ui.LayoutView):
         if self.actions.record is not None:
             self.actions.report_store.delete_report(self.actions.record.message_id)
         self.stop()
+
+
+    async def _false_positive(self, interaction: discord.Interaction) -> None:
+        if self.actions is None or not await _is_mod(interaction, self.actions.mod_role_id):
+            return
+        logger.info(
+            "Mod action: false positive marked by %s on report %s",
+            interaction.user,
+            interaction.message.id if interaction.message else None,
+        )
+        image_urls = gallery_urls(interaction.message) if interaction.message else []
+        actor = interaction.user.mention if interaction.user else "Someone"
+        redrawn = ReportCard(
+            false_positive_card(self.card),
+            image_urls,
+            note=f"-# {actor} marked this a false positive. Nothing from it went on the denylist.",
+        )
+        await interaction.response.edit_message(view=redrawn)
+        if self.actions.record is not None:
+            self.actions.report_store.delete_report(self.actions.record.message_id)
+        self.stop()
+
+
+def false_positive_card(card: dict) -> dict:
+    """The card redrawn as a mistake: retitled, greyed out, nothing left to do."""
+    title = "Not a scam, removed by mistake" if card.get("title") == "Crypto scam removed" else "Not a scam"
+    return {**card, "title": title, "suggestion": None, "needs_review": False, "false_positive": True}
+
+
+def button_ids(message: discord.Message) -> set[str]:
+    """The custom ids of every button on a message, components v2 or not."""
+    ids: set[str] = set()
+
+    def walk(components) -> None:
+        for component in components or []:
+            custom_id = getattr(component, "custom_id", None)
+            if custom_id:
+                ids.add(custom_id)
+            walk(getattr(component, "children", None) or getattr(component, "components", None))
+
+    walk(message.components)
+    return ids
 
 
 class LegacyReportView(discord.ui.View):

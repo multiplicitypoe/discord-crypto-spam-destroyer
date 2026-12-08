@@ -1,14 +1,15 @@
 """The report card is informative: it says what was removed, how fast and why.
 
 Confidence, an empty indicators line and an empty to-do line are left off, the
-message link is the title, and the only button is Add hashes, shown only when
-there are images to add.
+message link is the title, Add hashes shows only when there are images to add,
+and False positive is always there.
 """
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from discord_crypto_spam_destroyer.discord_ui.mod_report import (
     ADD_HASHES_ID,
+    FALSE_POSITIVE_ID,
     HashActions,
     ReportCard,
     attachment_names,
@@ -62,9 +63,31 @@ def test_no_confidence_no_empty_lines():
     assert "to do" not in text
 
 
-def test_nothing_to_add_means_no_button():
+def _button_ids(view):
+    return {getattr(i, "custom_id", None) for i in view.walk_children()} - {None}
+
+
+def test_nothing_to_add_means_no_add_button_but_a_mistake_can_still_be_flagged():
     view = ReportCard(_card(), [], _actions(0))
+    assert _button_ids(view) == {FALSE_POSITIVE_ID}
+    assert view.has_button
+
+
+def test_a_card_with_images_to_add_offers_both_buttons():
+    view = ReportCard(_card(suggestion=suggested_next_step(2, False)), [], _actions(2))
+    assert _button_ids(view) == {ADD_HASHES_ID, FALSE_POSITIVE_ID}
+
+
+def test_a_false_positive_card_offers_nothing_to_add_and_says_who_marked_it():
+    from discord_crypto_spam_destroyer.discord_ui.mod_report import false_positive_card
+
+    card = false_positive_card(_card(suggestion=suggested_next_step(2, False)))
+    view = ReportCard(card, ["attachment://image_1.png"], None, note="-# <@1> marked this a false positive.")
+    text = _text(view)
     assert not view.has_button
+    assert "To do" not in text
+    assert "Crypto scam removed" not in text
+    assert "<@1> marked this a false positive" in text
 
 
 def test_new_images_get_a_to_do_line_and_the_add_button():
