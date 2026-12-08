@@ -20,13 +20,13 @@ These scams are repetitive, but hard to catch with the native Discord Automodera
 
 ## Screenshots
 
-OpenAI vision detection (model-flagged scam):
+Known-bad hash match, removed and kicked in about half a second:
 
-![Bot report for OpenAI detection](data/screenshots/example_crypto_openai_detected.png "OpenAI vision scam report")
+![Report card for a known hash match](data/screenshots/example_twitter_known_hashes.webp "Known hash report card")
 
-Known-bad hash match (auto delete + report):
+OpenAI vision detection, after which a mod added the new image to the denylist:
 
-![Bot report for a known hash match](data/screenshots/example_twitter_known_hashes.png "Known hash report with actions")
+![Report card for an OpenAI detection](data/screenshots/example_crypto_openai_detected.webp "OpenAI scan report card")
 
 ## Quick start (Linux, macOS, WSL)
 
