@@ -34,7 +34,7 @@ from discord_crypto_spam_destroyer.moderation.actions import apply_high_action, 
 from discord_crypto_spam_destroyer.moderation.decision import decision_from_result
 from discord_crypto_spam_destroyer.moderation.whitelist import is_channel_in_list
 from discord_crypto_spam_destroyer.moderation.gating import min_images_for_channel, select_images
-from discord_crypto_spam_destroyer.utils.image import is_image_attachment, read_attachment, to_data_url
+from discord_crypto_spam_destroyer.utils.image import image_attachments, read_attachment, to_data_url
 from discord_crypto_spam_destroyer.vision.openai_client import classify_images
 
 logging.basicConfig(level=logging.INFO)
@@ -97,7 +97,7 @@ class CryptoSpamBot(discord.Client):
         if not message.guild or message.author.bot:
             return
 
-        attachments = [a for a in message.attachments if is_image_attachment(a)]
+        attachments = image_attachments(message)
         if not attachments:
             return
 
@@ -182,7 +182,7 @@ class CryptoSpamBot(discord.Client):
                 logger.info("Message %s missing guild after delay", message.id)
                 return
 
-            attachments = [a for a in message.attachments if is_image_attachment(a)]
+            attachments = image_attachments(message)
             if not attachments:
                 return
 
@@ -225,8 +225,9 @@ class CryptoSpamBot(discord.Client):
             )
 
         if not downloaded:
-            if settings.debug_logs:
-                logger.info("Message %s skipped: could not download images", message.id)
+            # Always logged: a post with images that is never scanned should not
+            # vanish from the log.
+            logger.warning("Message %s skipped: could not download any of %s images", message.id, len(targets))
             return
 
         match = match_hashes(phashes, known_bad)

@@ -56,6 +56,23 @@ def resize_image_for_openai(
         return image.data, image.content_type, None, None, None
 
 
+def image_attachments(message: discord.Message) -> list[discord.Attachment]:
+    """Every image a post carries, its own and any it forwards.
+
+    A forward keeps its images in message_snapshots and leaves
+    message.attachments empty, so reading message.attachments alone dropped
+    forwarded posts without a scan or a log line. Scam accounts can forward one
+    post into several channels at once.
+    """
+    carriers = [message, *(getattr(message, "message_snapshots", None) or [])]
+    return [
+        attachment
+        for carrier in carriers
+        for attachment in getattr(carrier, "attachments", None) or []
+        if is_image_attachment(attachment)
+    ]
+
+
 def is_image_attachment(attachment: discord.Attachment) -> bool:
     content_type = attachment.content_type
     if content_type:
