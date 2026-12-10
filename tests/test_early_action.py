@@ -17,6 +17,7 @@ from PIL import Image
 
 import discord_crypto_spam_destroyer.bot as bot_module
 from discord_crypto_spam_destroyer.bot import CryptoSpamBot
+from discord_crypto_spam_destroyer.moderation.seen_images import SeenImages
 from discord_crypto_spam_destroyer.config import load_settings
 from discord_crypto_spam_destroyer.hashes.phash import compute_phash
 from discord_crypto_spam_destroyer.hashes.store import FileHashStore
@@ -37,7 +38,7 @@ def _png(seed: int) -> bytes:
 
 def _message(seeds):
     attachments = [
-        SimpleNamespace(content_type="image/png", filename=f"{s}.png", size=1000, url=f"https://cdn.test/{s}.png", seed=s)
+        SimpleNamespace(id=s, content_type="image/png", filename=f"{s}.png", size=1000, url=f"https://cdn.test/{s}.png", seed=s)
         for s in seeds
     ]
     return SimpleNamespace(
@@ -67,6 +68,8 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setenv("KNOWN_BAD_HASH_PATH", str(bad))
 
     bot = CryptoSpamBot.__new__(CryptoSpamBot)
+
+    bot.seen_images = SeenImages()
     bot.settings = load_settings()
     bot.hash_store = FileHashStore(bad)
     bot._settings_cache = {}
@@ -156,6 +159,7 @@ def test_parallel_scan_returns_on_the_first_confident_scam(monkeypatch):
     monkeypatch.setattr(bot_module, "to_data_url",
                         lambda image, dim: (image.url, 1, "image/png", 1, 1, None))
     bot = CryptoSpamBot.__new__(CryptoSpamBot)
+    bot.seen_images = SeenImages()
     settings = SimpleNamespace(openai_api_key="k", parallel_image_classification=True,
                                openai_max_image_dim=512, openai_image_detail="low",
                                openai_model="m", debug_logs=False, confidence_high=0.85)

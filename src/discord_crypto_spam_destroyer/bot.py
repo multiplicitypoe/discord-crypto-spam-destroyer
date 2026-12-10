@@ -34,6 +34,7 @@ from discord_crypto_spam_destroyer.moderation.actions import apply_high_action, 
 from discord_crypto_spam_destroyer.moderation.decision import decision_from_result
 from discord_crypto_spam_destroyer.moderation.whitelist import is_channel_in_list
 from discord_crypto_spam_destroyer.moderation.permissions import may_add_hashes
+from discord_crypto_spam_destroyer.moderation.seen_images import SeenImages
 from discord_crypto_spam_destroyer.moderation.gating import min_images_for_channel, select_images
 from discord_crypto_spam_destroyer.utils.image import image_attachments, read_attachment, to_data_url
 from discord_crypto_spam_destroyer.vision.openai_client import classify_images
@@ -87,6 +88,7 @@ class CryptoSpamBot(discord.Client):
         self._settings_cache: dict[int, ResolvedSettings] = {}
         self._missing_mod_channel_warned: set[int] = set()
         self.report_store = ReportStore(Path("data") / "report_store.json")
+        self.seen_images = SeenImages()
 
     async def on_ready(self) -> None:
         logger.info("Logged in as %s", self.user)
@@ -97,7 +99,25 @@ class CryptoSpamBot(discord.Client):
     async def on_message(self, message: discord.Message) -> None:
         if not message.guild or message.author.bot:
             return
+        attachments = image_attachments(message)
+        # Recorded even when there are none, so images added later count as new.
+        self.seen_images.take_new(message.id, (a.id for a in attachments))
+        if not attachments:
+            return
+        await self._process_message(message)
 
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        message = payload.message
+        author = getattr(message, "author", None)
+        if not message.guild or author is None or author.bot:
+            return
+        attachments = image_attachments(message)
+        if not attachments or not self.seen_images.take_new(message.id, (a.id for a in attachments)):
+            return
+        logger.info("Message %s gained images in an edit; scanning it", message.id)
+        await self._process_message(message)
+
+    async def _process_message(self, message: discord.Message) -> None:
         attachments = image_attachments(message)
         if not attachments:
             return
@@ -228,7 +248,13 @@ class CryptoSpamBot(discord.Client):
         if not downloaded:
             # Always logged: a post with images that is never scanned should not
             # vanish from the log.
-            logger.warning("Message %s skipped: could not download any of %s images", message.id, len(targets))
+            logger.warning(
+                "Message %s skipped: could not download any of %s images (channel %s, author %s)",
+                message.id,
+                len(targets),
+                getattr(message.channel, "id", None),
+                message.author.id,
+            )
             return
 
         match = match_hashes(phashes, known_bad)

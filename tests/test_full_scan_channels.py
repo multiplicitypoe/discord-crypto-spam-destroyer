@@ -18,6 +18,7 @@ from PIL import Image
 
 from discord_crypto_spam_destroyer import bot as bot_module
 from discord_crypto_spam_destroyer.bot import CryptoSpamBot
+from discord_crypto_spam_destroyer.moderation.seen_images import SeenImages
 from discord_crypto_spam_destroyer.config import load_settings, resolve_settings
 from discord_crypto_spam_destroyer.hashes.store import FileHashStore
 from discord_crypto_spam_destroyer.models import VisionIndicators, VisionResult
@@ -103,7 +104,7 @@ def _png(seed: int) -> bytes:
 
 def _message(n_images: int, channel_id: int, parent_id: int | None = None, category_id: int | None = None):
     attachments = [
-        SimpleNamespace(content_type="image/png", filename=f"{i}.png", size=1000, url=f"https://cdn.test/{i}.png", seed=i)
+        SimpleNamespace(id=i, content_type="image/png", filename=f"{i}.png", size=1000, url=f"https://cdn.test/{i}.png", seed=i)
         for i in range(n_images)
     ]
     return SimpleNamespace(
@@ -122,6 +123,8 @@ def harness(env, tmp_path, monkeypatch):
     (tmp_path / "bad_hashes.txt").write_text("")
 
     bot = CryptoSpamBot.__new__(CryptoSpamBot)
+
+    bot.seen_images = SeenImages()
     bot.settings = load_settings()
     bot.hash_store = FileHashStore(Path(tmp_path / "bad_hashes.txt"))
     bot._settings_cache = {}

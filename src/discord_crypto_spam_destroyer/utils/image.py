@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import base64
 from dataclasses import dataclass
 from io import BytesIO
@@ -8,6 +9,8 @@ from typing import Iterable
 
 import discord
 from PIL import Image
+
+logger = logging.getLogger("discord_crypto_spam_destroyer")
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 ALLOWED_IMAGE_TYPES = {
@@ -87,12 +90,19 @@ async def read_attachment(
     timeout_s: float,
 ) -> DownloadedImage | None:
     if attachment.size and attachment.size > max_bytes:
+        logger.warning("Attachment %s is %s bytes, over the %s byte limit", attachment.id, attachment.size, max_bytes)
         return None
     try:
         data = await asyncio.wait_for(attachment.read(), timeout=timeout_s)
-    except (asyncio.TimeoutError, discord.HTTPException, discord.NotFound):
+    except asyncio.TimeoutError:
+        logger.warning("Attachment %s did not download within %ss", attachment.id, timeout_s)
+        return None
+    except discord.HTTPException as exc:
+        # Includes NotFound: the post was deleted before the download finished.
+        logger.warning("Attachment %s could not be downloaded: %s", attachment.id, exc)
         return None
     if len(data) > max_bytes:
+        logger.warning("Attachment %s is %s bytes, over the %s byte limit", attachment.id, len(data), max_bytes)
         return None
     return DownloadedImage(
         data=data,
