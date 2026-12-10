@@ -9,11 +9,16 @@ These scams are repetitive, but hard to catch with the native Discord Automodera
 ## What it does
 
 - Watches channels in your server
-- Checks every message with at least one image against the hash denylist. 
+- Checks every message with at least one image against the hash denylist. An image counts however the post shows it: attached, forwarded, an image link Discord unfurls (also when the preview only arrives in a later edit), a large link-preview image such as a tweet's photos, or a custom sticker. Images added to a post by an edit are checked too.
+- Posts made through an app a member installed on their own account are held to that member, not the app.
+- Animated images are judged on frames from across the animation, not just the first.
+- An image too big to use as posted (over `MAX_IMAGE_BYTES`, or too many pixels to decode) is checked from Discord's scaled-down copy instead of being skipped.
+- After a restart it catches up on image posts from the last 15 minutes in the full-scan channels.
 - Deletes scams and optionally kicks, bans, softbans (ban+unban) based on your config, or just reports to a configured mod channel
 - Optional OpenAI vision classification for unknown images.
 - Only calls OpenAI if the message has N or more images (default 3) to keep costs down.
   - Channels listed in `FULL_SCAN_CHANNELS` skip that minimum, so every image post there goes to OpenAI.
+  - Elsewhere, images from one account count together across its posts for two minutes, so a scam split into single-image posts still reaches the minimum.
   - This uses `gpt-6-luna` by default with reasoning off, which analyzes about 100 images per $0.01 after automatic resizing.
 - `/add_hash` slash command lets mods upload an image to add its hash to the auto-delete/kick list.
 - Posts a report card to the mod channel, built with Discord components v2: a link to the post, how many seconds after posting it was removed, why it was caught, and the images. When some of the images are not on the denylist yet, the card says so and offers an Add hashes button. Every card also has a False positive button, which greys the card out and takes Add hashes away so a mistake can't end up on the denylist.
@@ -109,7 +114,7 @@ Optional (defaults shown):
 - `OPENAI_MAX_IMAGE_DIM` (1536) - longest side an image is resized to before it goes to OpenAI. Tall screenshots need the room to keep their text readable. `0` disables resizing.
 - `HASH_ONLY_MODE` (false) - skip OpenAI and use hash denylist only.
 - `MIN_IMAGE_COUNT` (3) - min images required before OpenAI is called. Hash checks still run on any message with images. Channels in `FULL_SCAN_CHANNELS` are exempt.
-- `MAX_IMAGES_TO_ANALYZE` (4) - cap on images analyzed per message.
+- `MAX_IMAGES_TO_ANALYZE` (10) - cap on images analyzed per message. Discord allows 10 attachments, so a scam can't hide behind four harmless images.
 - `PARALLEL_IMAGE_CLASSIFICATION` (true) - sends each selected image to OpenAI at once and acts on the first confident scam verdict. Clean posts cost the same either way, since every image is scanned; only scam posts can cost a few extra requests. Set false to scan one image at a time, which is about a second slower per image
 - `KNOWN_BAD_HASH_PATH` (data/bad_hashes.txt) - your own list, written by `/add_hash` and the Report button. Git ignores it.
 - `DEFAULT_BAD_HASH_PATH` (data/default_bad_hashes.txt) - the list shipped with this repo, read only.
@@ -125,7 +130,7 @@ Optional (defaults shown):
 - `MESSAGE_PROCESSING_DELAY_S` (0.0) - delay all hash/AI processing for image messages; if another bot deletes the message during the delay, this bot skips it.
 - `DEBUG_LOGS` (false) - verbose per-message logging for troubleshooting.
 - `DOWNLOAD_TIMEOUT_S` (8.0) - image download timeout.
-- `MAX_IMAGE_BYTES` (5000000) - max image size.
+- `MAX_IMAGE_BYTES` (25000000) - largest file downloaded as posted. Bigger files are checked from Discord's scaled-down copy.
 - `CHANNEL_ALLOWLIST` (empty) - comma-separated channel ids where the bot scans but only reports (no delete, kick, or ban). Good for evaluation and channels shared by non-mod team members. Threads and forum posts inherit from their parent channel, and channels inherit from their category — add a category id to cover everything inside it.
 - `CHANNEL_IGNORELIST` (empty) - comma-separated channel ids the bot ignores entirely (no scanning). Same inheritance rules as allowlist. `CHANNEL_WHITELIST` is a deprecated alias for this.
 - `ROLE_ALLOWLIST` (empty) - comma-separated role ids; members holding any listed role are scanned but only reported (no delete, kick, or ban).
@@ -226,9 +231,9 @@ Example JSON:
     "openai_model": "gpt-6-luna",
     "message_processing_delay_s": 1.5,
     "min_image_count": 3,
-    "max_images_to_analyze": 4,
+    "max_images_to_analyze": 10,
     "download_timeout_s": 8.0,
-    "max_image_bytes": 5000000,
+    "max_image_bytes": 25000000,
     "softban_delete_days": 1,
     "debug_logs": false,
     "channel_allowlist": [],

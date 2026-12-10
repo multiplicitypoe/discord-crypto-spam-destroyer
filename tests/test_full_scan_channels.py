@@ -19,6 +19,7 @@ from PIL import Image
 from discord_crypto_spam_destroyer import bot as bot_module
 from discord_crypto_spam_destroyer.bot import CryptoSpamBot
 from discord_crypto_spam_destroyer.moderation.seen_images import SeenImages
+from discord_crypto_spam_destroyer.moderation.recent_images import RecentImagePosts
 from discord_crypto_spam_destroyer.config import load_settings, resolve_settings
 from discord_crypto_spam_destroyer.hashes.store import FileHashStore
 from discord_crypto_spam_destroyer.models import VisionIndicators, VisionResult
@@ -125,6 +126,8 @@ def harness(env, tmp_path, monkeypatch):
     bot = CryptoSpamBot.__new__(CryptoSpamBot)
 
     bot.seen_images = SeenImages()
+
+    bot.recent_images = RecentImagePosts()
     bot.settings = load_settings()
     bot.hash_store = FileHashStore(Path(tmp_path / "bad_hashes.txt"))
     bot._settings_cache = {}
@@ -203,3 +206,20 @@ def test_hash_only_mode_still_means_no_openai_even_in_the_full_scan_channel(harn
     bot.settings = replace(bot.settings, hash_only_mode=True)
     run(bot, _message(1, FULL_SCAN))
     assert events["classified"] == []
+
+
+def test_a_scam_split_into_single_images_elsewhere_is_scanned(harness) -> None:
+    """Outside the full-scan channels one image is not enough, but three in a row are."""
+    bot, events = harness
+
+    async def three_posts():
+        for message_id in (101, 102, 103):
+            message = _message(1, OTHER)
+            message.id = message_id
+            message.attachments[0].id = message_id
+            await bot.on_message(message)
+        pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        await asyncio.gather(*pending)
+
+    asyncio.run(three_posts())
+    assert sorted(events["deleted"]) == [101, 102, 103]

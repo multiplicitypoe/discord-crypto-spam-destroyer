@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -35,6 +36,8 @@ from discord_crypto_spam_destroyer.moderation.decision import decision_from_resu
 from discord_crypto_spam_destroyer.moderation.whitelist import is_channel_in_list
 from discord_crypto_spam_destroyer.moderation.permissions import may_add_hashes
 from discord_crypto_spam_destroyer.moderation.seen_images import SeenImages
+from discord_crypto_spam_destroyer.moderation.posters import PostedBy, responsible_user
+from discord_crypto_spam_destroyer.moderation.recent_images import RecentImagePosts
 from discord_crypto_spam_destroyer.moderation.gating import min_images_for_channel, select_images
 from discord_crypto_spam_destroyer.utils.image import image_attachments, read_attachment, to_data_url
 from discord_crypto_spam_destroyer.vision.openai_client import classify_images
@@ -71,6 +74,10 @@ class _Timing:
         return ", ".join(parts)
 
 
+# How far back to look for posts missed while the bot was offline.
+CATCH_UP_MINUTES = 15
+
+
 class CryptoSpamBot(discord.Client):
     def __init__(self, settings: Settings) -> None:
         intents = discord.Intents.default()
@@ -89,35 +96,71 @@ class CryptoSpamBot(discord.Client):
         self._missing_mod_channel_warned: set[int] = set()
         self.report_store = ReportStore(Path("data") / "report_store.json")
         self.seen_images = SeenImages()
+        self.recent_images = RecentImagePosts()
 
     async def on_ready(self) -> None:
         logger.info("Logged in as %s", self.user)
         await self._validate_guild_settings()
         await self._register_commands()
         await self._restore_persistent_views()
+        asyncio.create_task(self._catch_up())
+
+    async def _catch_up(self) -> None:
+        """Scan image posts made in the full-scan channels while the bot was away.
+
+        A restart or a gateway session that could not be resumed drops every
+        post made in the gap, and a deploy takes two or three minutes. Posts
+        already looked at are skipped.
+        """
+        since = discord.utils.utcnow() - timedelta(minutes=CATCH_UP_MINUTES)
+        checked = 0
+        for guild in self.guilds:
+            for channel_id in self._get_resolved_settings(guild.id).full_scan_channels:
+                channel = guild.get_channel(channel_id)
+                if channel is None or not hasattr(channel, "history"):
+                    continue
+                try:
+                    async for message in channel.history(after=since, limit=50, oldest_first=True):
+                        await self._handle(message, only_if_new=True)
+                        checked += 1
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.warning("Catch-up could not read channel %s", channel_id)
+        logger.info("Catch-up looked at %s posts from the last %s minutes", checked, CATCH_UP_MINUTES)
 
     async def on_message(self, message: discord.Message) -> None:
-        if not message.guild or message.author.bot:
-            return
-        attachments = image_attachments(message)
-        # Recorded even when there are none, so images added later count as new.
-        self.seen_images.take_new(message.id, (a.id for a in attachments))
-        if not attachments:
-            return
-        await self._process_message(message)
+        await self._handle(message)
 
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
-        message = payload.message
-        author = getattr(message, "author", None)
-        if not message.guild or author is None or author.bot:
-            return
-        attachments = image_attachments(message)
-        if not attachments or not self.seen_images.take_new(message.id, (a.id for a in attachments)):
-            return
-        logger.info("Message %s gained images in an edit; scanning it", message.id)
-        await self._process_message(message)
+        # Images can arrive after a post is made: an image link once Discord has
+        # unfurled it, or files a script adds in an edit.
+        await self._handle(payload.message, only_if_new=True, edited=True)
 
-    async def _process_message(self, message: discord.Message) -> None:
+    def _as_posted(self, message: discord.Message):
+        """The message with its responsible member as author, or None to ignore it."""
+        if not getattr(message, "guild", None):
+            return None
+        person = responsible_user(message)
+        me = getattr(getattr(self, "_connection", None), "user", None)
+        if person is None or (me is not None and person.id == me.id):
+            return None
+        return message if person is message.author else PostedBy(message, person)
+
+    async def _handle(self, message: discord.Message, only_if_new: bool = False, edited: bool = False) -> None:
+        posted = self._as_posted(message)
+        if posted is None:
+            return
+        attachments = image_attachments(posted)
+        # Recorded even when there are none, so images added later count as new.
+        new = self.seen_images.take_new(posted.id, (a.id for a in attachments))
+        if not attachments or (only_if_new and not new):
+            return
+        if edited:
+            logger.info("Message %s gained images after it was posted; scanning it", posted.id)
+        if posted is not message:
+            logger.info("Message %s was posted by an app %s ran", posted.id, posted.author.id)
+        await self._process_message(posted)
+
+    async def _process_message(self, message: discord.Message, force_scan: bool = False) -> None:
         attachments = image_attachments(message)
         if not attachments:
             return
@@ -188,7 +231,9 @@ class CryptoSpamBot(discord.Client):
                     time.monotonic() - delay_start,
                 )
             try:
-                message = await message.channel.fetch_message(message.id)
+                refetched = await message.channel.fetch_message(message.id)
+                # Keep the member responsible for an app's post as its author.
+                message = PostedBy(refetched, message.author) if isinstance(message, PostedBy) else refetched
             except discord.NotFound:
                 logger.info("Message %s was deleted before processing", message.id)
                 return
@@ -316,7 +361,23 @@ class CryptoSpamBot(discord.Client):
             min_images,
             settings.max_images_to_analyze,
         )
-        if not selection.qualifies:
+        burst_key = (guild.id, message.author.id)
+        recent_total = self.recent_images.record(burst_key, message, len(attachments), time.monotonic())
+        if selection.qualifies or force_scan:
+            self.recent_images.mark_scanned(burst_key, message.id)
+        elif recent_total >= settings.min_image_count:
+            # A post split into single images: scan the whole run.
+            earlier = [m for m in self.recent_images.claim_unscanned(burst_key) if m.id != message.id]
+            logger.info(
+                "Message %s: author %s posted %s images in recent posts; scanning this one and %s earlier",
+                message.id,
+                message.author.id,
+                recent_total,
+                len(earlier),
+            )
+            for previous in earlier:
+                asyncio.create_task(self._process_message(previous, force_scan=True))
+        else:
             if settings.debug_logs:
                 logger.info(
                     "Message %s skipped: need %s images, got %s",
