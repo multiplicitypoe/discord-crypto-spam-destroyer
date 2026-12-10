@@ -33,6 +33,7 @@ from discord_crypto_spam_destroyer.hashes.store import FileHashStore, is_degener
 from discord_crypto_spam_destroyer.moderation.actions import apply_high_action, safe_delete
 from discord_crypto_spam_destroyer.moderation.decision import decision_from_result
 from discord_crypto_spam_destroyer.moderation.whitelist import is_channel_in_list
+from discord_crypto_spam_destroyer.moderation.permissions import may_add_hashes
 from discord_crypto_spam_destroyer.moderation.gating import min_images_for_channel, select_images
 from discord_crypto_spam_destroyer.utils.image import image_attachments, read_attachment, to_data_url
 from discord_crypto_spam_destroyer.vision.openai_client import classify_images
@@ -666,6 +667,7 @@ class CryptoSpamBot(discord.Client):
             mod_role_id=settings.mod_role_id,
             report_store=self.report_store,
             new_hashes=new_hash_count,
+            hash_role_ids=settings.hash_role_ids,
         )
         view = ReportCard(
             card,
@@ -711,21 +713,8 @@ class CryptoSpamBot(discord.Client):
         if not interaction.user or not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message("Permission check failed.", ephemeral=True)
             return
-        if settings.mod_role_id:
-            if not any(role.id == settings.mod_role_id for role in interaction.user.roles):
-                if not (
-                    interaction.user.guild_permissions.kick_members
-                    or interaction.user.guild_permissions.ban_members
-                ):
-                    await interaction.response.send_message(
-                        "Missing Mod role or kick/ban permission.", ephemeral=True
-                    )
-                    return
-        elif not (
-            interaction.user.guild_permissions.kick_members
-            or interaction.user.guild_permissions.ban_members
-        ):
-            await interaction.response.send_message("Missing kick/ban permission.", ephemeral=True)
+        if not may_add_hashes(interaction.user, settings.mod_role_id, settings.hash_role_ids):
+            await interaction.response.send_message("Only mods can add hashes.", ephemeral=True)
             return
         mod_channel = await self._resolve_mod_channel(interaction.guild, settings)
         if not mod_channel:
@@ -941,6 +930,7 @@ class CryptoSpamBot(discord.Client):
                 mod_role_id=record.mod_role_id,
                 report_store=self.report_store,
                 record=record,
+                hash_role_ids=self._get_resolved_settings(record.guild_id).hash_role_ids,
             )
             if record.card is not None:
                 # The view only routes the button press; the card is redrawn

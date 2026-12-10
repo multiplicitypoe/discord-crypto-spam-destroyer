@@ -131,12 +131,13 @@ Optional (defaults shown):
 - `ROLE_ALLOWLIST` (empty) - comma-separated role ids; members holding any listed role are scanned but only reported (no delete, kick, or ban).
 - `ROLE_IGNORELIST` (empty) - comma-separated role ids; members holding any listed role bypass all scanning. `ROLE_WHITELIST` is a deprecated alias for this.
 - `FULL_SCAN_CHANNELS` (empty) is a comma-separated list of channel ids where every post with an image is sent to OpenAI, whatever its image count. Use it for the channel where scam bots post most, since a bot's first post often has only one or two images. Hash checks and the other settings behave as usual, and `MAX_IMAGES_TO_ANALYZE` still caps images per post. Threads and forum posts inherit from their parent channel, and channels inherit from their category, like the allowlist. The bot logs each listed channel at startup and warns about one it cannot find.
+- `HASH_ROLE_IDS` (empty) is a comma-separated list of role ids, besides the mod role, that may add hashes with `/add_hash` and the report card's buttons. Use it for junior mods, who have no kick or ban permission. Per server it is `hash_role_ids`.
 - `MULTI_SERVER_CONFIG_PATH` - path to a multi-server JSON config file (advanced; see appendix below). For Docker, use a path under `data/`.
 - `TZ` (America/Los_Angeles) - optional container timezone override so that your logs are readable
 
 ## Slash command
 
-`/add_hash` - Upload an image to add its perceptual hash to the denylist. Use this when you spot a scam image before the model does. 
+`/add_hash` - Upload an image to add its perceptual hash to the denylist. Use this when you spot a scam image before the model does. Mods can use it, as can anyone who can kick or ban and any role in `HASH_ROLE_IDS`. 
 * Hashes live in two files under `data/`. `default_bad_hashes.txt` ships with this repo and changes when you pull. `bad_hashes.txt` is yours: this command and the Report button write only there, and git ignores it, so pulling never conflicts with hashes you added. The bot checks both.
 * To hash a batch of images you know are scams, drop them in `data/known_bad_scam_images` and run `make hashes`. That adds to the default list, so run it only when you are changing the repo.
 * If you maintain the repo and want hashes added through Discord to ship with it, run `make promote-hashes` and commit `data/default_bad_hashes.txt`.
@@ -234,7 +235,8 @@ Example JSON:
     "channel_ignorelist": [],
     "role_allowlist": [],
     "role_ignorelist": [],
-    "full_scan_channels": []
+    "full_scan_channels": [],
+    "hash_role_ids": []
   },
   "987654321098765432": {
     "mod_channel": "security-log",

@@ -22,6 +22,7 @@ from discord import ui
 
 from discord_crypto_spam_destroyer.discord_ui.report_store import ReportRecord, ReportStore
 from discord_crypto_spam_destroyer.hashes.store import FileHashStore
+from discord_crypto_spam_destroyer.moderation.permissions import may_add_hashes
 from discord_crypto_spam_destroyer.utils.image import DownloadedImage
 
 logger = logging.getLogger("discord_crypto_spam_destroyer")
@@ -148,6 +149,7 @@ class HashActions:
     report_store: ReportStore
     record: ReportRecord | None = None
     new_hashes: int | None = None
+    hash_role_ids: tuple[int, ...] = ()
 
 
 class ReportCard(ui.LayoutView):
@@ -213,7 +215,7 @@ class ReportCard(ui.LayoutView):
         return any(getattr(item, "custom_id", None) in CARD_BUTTON_IDS for item in self.walk_children())
 
     async def _add_hashes(self, interaction: discord.Interaction) -> None:
-        if self.actions is None or not await _is_mod(interaction, self.actions.mod_role_id):
+        if self.actions is None or not await _is_mod(interaction, self.actions):
             return
         result = add_new_hashes(self.actions, interaction.user)
         image_urls = gallery_urls(interaction.message) if interaction.message else []
@@ -226,7 +228,7 @@ class ReportCard(ui.LayoutView):
 
 
     async def _false_positive(self, interaction: discord.Interaction) -> None:
-        if self.actions is None or not await _is_mod(interaction, self.actions.mod_role_id):
+        if self.actions is None or not await _is_mod(interaction, self.actions):
             return
         logger.info(
             "Mod action: false positive marked by %s on report %s",
@@ -279,7 +281,7 @@ class LegacyReportView(discord.ui.View):
 
     @discord.ui.button(label="Add hashes", style=discord.ButtonStyle.primary, custom_id=ADD_HASHES_ID)
     async def add_hash_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await _is_mod(interaction, self.actions.mod_role_id):
+        if not await _is_mod(interaction, self.actions):
             return
         result = add_new_hashes(self.actions, interaction.user)
         actor = interaction.user.mention if interaction.user else "Someone"
@@ -325,14 +327,12 @@ def add_new_hashes(actions: HashActions, user: object) -> str:
     return f"added {len(new_hashes)} {'hash' if len(new_hashes) == 1 else 'hashes'} to the denylist"
 
 
-async def _is_mod(interaction: discord.Interaction, mod_role_id: int | None) -> bool:
+async def _is_mod(interaction: discord.Interaction, actions: HashActions) -> bool:
     user = interaction.user
     if not isinstance(user, discord.Member):
         await interaction.response.send_message("Permissions check failed.", ephemeral=True)
         return False
-    if mod_role_id and any(role.id == mod_role_id for role in user.roles):
+    if may_add_hashes(user, actions.mod_role_id, actions.hash_role_ids):
         return True
-    if user.guild_permissions.kick_members or user.guild_permissions.ban_members:
-        return True
-    await interaction.response.send_message("Missing Mod role or kick/ban permission.", ephemeral=True)
+    await interaction.response.send_message("Only mods can do this.", ephemeral=True)
     return False
