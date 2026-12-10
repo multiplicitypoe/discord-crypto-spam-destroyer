@@ -135,16 +135,20 @@ def test_server_bots_are_still_left_alone() -> None:
 
 # Splitting a post
 
-def test_single_images_posted_in_a_run_add_up() -> None:
+def _in(channel_id, message_id):
+    return SimpleNamespace(id=message_id, channel=SimpleNamespace(id=channel_id))
+
+
+def test_single_images_posted_in_a_run_add_up_with_their_channels() -> None:
     recent = RecentImagePosts(window_s=120)
-    posts = [SimpleNamespace(id=i) for i in range(3)]
-    assert [recent.record("acct", p, 1, now=10.0 + i) for i, p in enumerate(posts)] == [1, 2, 3]
+    posts = [_in(10, 0), _in(10, 1), _in(20, 2)]
+    assert [recent.record("acct", p, 1, now=10.0 + i) for i, p in enumerate(posts)] == [(1, 1), (2, 1), (3, 2)]
     assert {p.id for p in recent.claim_unscanned("acct")} == {0, 1, 2}
     assert recent.claim_unscanned("acct") == []
 
 
 def test_posts_far_apart_do_not() -> None:
     recent = RecentImagePosts(window_s=120)
-    recent.record("acct", SimpleNamespace(id=1), 1, now=0.0)
-    recent.record("acct", SimpleNamespace(id=2), 1, now=500.0)
-    assert recent.record("acct", SimpleNamespace(id=3), 1, now=501.0) == 2
+    recent.record("acct", _in(10, 1), 1, now=0.0)
+    recent.record("acct", _in(20, 2), 1, now=500.0)
+    assert recent.record("acct", _in(30, 3), 1, now=501.0) == (2, 2)

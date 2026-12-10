@@ -18,7 +18,7 @@ These scams are repetitive, but hard to catch with the native Discord Automodera
 - Optional OpenAI vision classification for unknown images.
 - Only calls OpenAI if the message has N or more images (default 3) to keep costs down.
   - Channels listed in `FULL_SCAN_CHANNELS` skip that minimum, so every image post there goes to OpenAI.
-  - Elsewhere, images from one account count together across its posts for two minutes, so a scam split into single-image posts still reaches the minimum.
+  - Elsewhere, images from one account count together across its posts for two minutes once those posts span two channels, so a scam sprayed as single-image posts still reaches the minimum. `SPLIT_POST_MIN_CHANNELS` sets the channel count.
   - This uses `gpt-6-luna` by default with reasoning off, which analyzes about 100 images per $0.01 after automatic resizing.
 - `/add_hash` slash command lets mods upload an image to add its hash to the auto-delete/kick list.
 - Posts a report card to the mod channel, built with Discord components v2: a link to the post, how many seconds after posting it was removed, why it was caught, and the images. When some of the images are not on the denylist yet, the card says so and offers an Add hashes button. Every card also has a False positive button, which greys the card out and takes Add hashes away so a mistake can't end up on the denylist.
@@ -137,6 +137,7 @@ Optional (defaults shown):
 - `ROLE_IGNORELIST` (empty) - comma-separated role ids; members holding any listed role bypass all scanning. `ROLE_WHITELIST` is a deprecated alias for this.
 - `FULL_SCAN_CHANNELS` (empty) is a comma-separated list of channel ids where every post with an image is sent to OpenAI, whatever its image count. Use it for the channel where scam bots post most, since a bot's first post often has only one or two images. Hash checks and the other settings behave as usual, and `MAX_IMAGES_TO_ANALYZE` still caps images per post. Threads and forum posts inherit from their parent channel, and channels inherit from their category, like the allowlist. The bot logs each listed channel at startup and warns about one it cannot find.
 - `HASH_ROLE_IDS` (empty) is a comma-separated list of role ids, besides the mod role, that may add hashes with `/add_hash` and the report card's buttons. Use it for junior mods, who have no kick or ban permission. Per server it is `hash_role_ids`.
+- `SPLIT_POST_MIN_CHANNELS` (2) is how many different channels one account's recent posts must span before their images count together toward `MIN_IMAGE_COUNT`. 2 catches a scam sprayed across channels and leaves someone sharing screenshots in one conversation alone. Set 1 to count posts in one channel too, for example during a launch rush of scam spam, or 0 to turn the rule off. Per server it is `split_post_min_channels`.
 - `MULTI_SERVER_CONFIG_PATH` - path to a multi-server JSON config file (advanced; see appendix below). For Docker, use a path under `data/`.
 - `TZ` (America/Los_Angeles) - optional container timezone override so that your logs are readable
 

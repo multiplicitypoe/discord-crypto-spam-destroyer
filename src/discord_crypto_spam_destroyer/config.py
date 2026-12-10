@@ -20,6 +20,10 @@ DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 # were all still caught, for about 0.15s and 1,200 input tokens more per image.
 DEFAULT_OPENAI_IMAGE_DETAIL = "high"
 DEFAULT_OPENAI_MAX_IMAGE_DIM = 1536
+# Scanning single-image posts from one account together only once they span
+# two channels: spraying a scam looks like that, while someone sharing a few
+# screenshots in one conversation rarely does. 1 also counts one channel.
+DEFAULT_SPLIT_POST_MIN_CHANNELS = 2
 
 MULTI_SERVER_ALLOWED_KEYS = {
     "openai_api_key",
@@ -50,6 +54,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "role_ignorelist",
     "full_scan_channels",
     "hash_role_ids",
+    "split_post_min_channels",
     # Deprecated aliases (mapped to ignorelist at parse time)
     "channel_whitelist",
     "role_whitelist",
@@ -91,6 +96,7 @@ class Settings:
     multi_server_config: dict[int, "SettingsOverrides"]
     full_scan_channels: tuple[int, ...] = ()
     hash_role_ids: tuple[int, ...] = ()
+    split_post_min_channels: int = DEFAULT_SPLIT_POST_MIN_CHANNELS
     default_bad_hash_path: str = "data/default_bad_hashes.txt"
 
 
@@ -127,6 +133,10 @@ class ResolvedSettings:
     # Roles besides the mod role that may add hashes, through /add_hash and the
     # report card. Junior mods hold no kick or ban permission.
     hash_role_ids: tuple[int, ...] = ()
+    # How many different channels one account's recent single-image posts must
+    # span before they are scanned together. 1 counts posts in one channel too;
+    # 0 turns the rule off.
+    split_post_min_channels: int = DEFAULT_SPLIT_POST_MIN_CHANNELS
 
 
 @dataclass(frozen=True)
@@ -159,6 +169,7 @@ class SettingsOverrides:
     role_ignorelist: tuple[int, ...] | None | object = UNSET
     full_scan_channels: tuple[int, ...] | None | object = UNSET
     hash_role_ids: tuple[int, ...] | None | object = UNSET
+    split_post_min_channels: int | None | object = UNSET
 
 
 def _env(name: str, default: str) -> str:
@@ -262,6 +273,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         hash_role_ids=_as_optional_int_tuple(
             "hash_role_ids", payload.get("hash_role_ids", UNSET),
         ),
+        split_post_min_channels=_as_optional_int(payload.get("split_post_min_channels", UNSET)),
     )
 
 
@@ -410,6 +422,7 @@ def resolve_settings(base: Settings, guild_id: int) -> ResolvedSettings:
             role_ignorelist=base.role_ignorelist,
             full_scan_channels=base.full_scan_channels,
             hash_role_ids=base.hash_role_ids,
+            split_post_min_channels=base.split_post_min_channels,
         )
 
     action_high = base.action_high
@@ -524,6 +537,11 @@ def resolve_settings(base: Settings, guild_id: int) -> ResolvedSettings:
             overrides.hash_role_ids,
             base.hash_role_ids,
         ),
+        split_post_min_channels=_resolve_required(
+            "split_post_min_channels",
+            overrides.split_post_min_channels,
+            base.split_post_min_channels,
+        ),
     )
 
 
@@ -581,5 +599,6 @@ def load_settings() -> Settings:
         multi_server_config=multi_server_config,
         full_scan_channels=_env_int_tuple("FULL_SCAN_CHANNELS"),
         hash_role_ids=_env_int_tuple("HASH_ROLE_IDS"),
+        split_post_min_channels=_env_int("SPLIT_POST_MIN_CHANNELS", DEFAULT_SPLIT_POST_MIN_CHANNELS),
         default_bad_hash_path=_env("DEFAULT_BAD_HASH_PATH", "data/default_bad_hashes.txt"),
     )

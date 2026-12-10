@@ -208,18 +208,36 @@ def test_hash_only_mode_still_means_no_openai_even_in_the_full_scan_channel(harn
     assert events["classified"] == []
 
 
-def test_a_scam_split_into_single_images_elsewhere_is_scanned(harness) -> None:
-    """Outside the full-scan channels one image is not enough, but three in a row are."""
-    bot, events = harness
-
-    async def three_posts():
-        for message_id in (101, 102, 103):
-            message = _message(1, OTHER)
+def _three_single_image_posts(bot, channel_ids):
+    async def post_all():
+        for message_id, channel_id in zip((101, 102, 103), channel_ids):
+            message = _message(1, channel_id)
             message.id = message_id
             message.attachments[0].id = message_id
             await bot.on_message(message)
         pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         await asyncio.gather(*pending)
 
-    asyncio.run(three_posts())
+    asyncio.run(post_all())
+
+
+def test_a_scam_sprayed_as_single_images_across_channels_is_scanned(harness) -> None:
+    """Outside the full-scan channels one image is not enough, but a run across channels is."""
+    bot, events = harness
+    _three_single_image_posts(bot, (OTHER, OTHER + 1, OTHER + 2))
+    assert sorted(events["deleted"]) == [101, 102, 103]
+
+
+def test_a_run_of_screenshots_in_one_conversation_is_left_alone_by_default(harness) -> None:
+    bot, events = harness
+    _three_single_image_posts(bot, (OTHER, OTHER, OTHER))
+    assert events["classified"] == []
+
+
+def test_the_switch_brings_one_channel_runs_back(env, harness) -> None:
+    bot, events = harness
+    env.setenv("SPLIT_POST_MIN_CHANNELS", "1")
+    bot.settings = load_settings()
+    bot._settings_cache = {}
+    _three_single_image_posts(bot, (OTHER, OTHER, OTHER))
     assert sorted(events["deleted"]) == [101, 102, 103]

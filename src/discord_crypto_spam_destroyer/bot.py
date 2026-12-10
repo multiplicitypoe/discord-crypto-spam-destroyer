@@ -362,17 +362,24 @@ class CryptoSpamBot(discord.Client):
             settings.max_images_to_analyze,
         )
         burst_key = (guild.id, message.author.id)
-        recent_total = self.recent_images.record(burst_key, message, len(attachments), time.monotonic())
+        recent_total, recent_channels = self.recent_images.record(
+            burst_key, message, len(attachments), time.monotonic()
+        )
         if selection.qualifies or force_scan:
             self.recent_images.mark_scanned(burst_key, message.id)
-        elif recent_total >= settings.min_image_count:
+        elif (
+            settings.split_post_min_channels > 0
+            and recent_total >= settings.min_image_count
+            and recent_channels >= settings.split_post_min_channels
+        ):
             # A post split into single images: scan the whole run.
             earlier = [m for m in self.recent_images.claim_unscanned(burst_key) if m.id != message.id]
             logger.info(
-                "Message %s: author %s posted %s images in recent posts; scanning this one and %s earlier",
+                "Message %s: author %s posted %s images across %s channels in recent posts; scanning this one and %s earlier",
                 message.id,
                 message.author.id,
                 recent_total,
+                recent_channels,
                 len(earlier),
             )
             for previous in earlier:
