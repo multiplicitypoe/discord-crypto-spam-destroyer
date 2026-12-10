@@ -54,3 +54,12 @@ def test_a_normal_image_is_used_as_posted() -> None:
     data = _png((20, 20))
     image = asyncio.run(read_attachment(_attachment(data, len(data), http), 25_000_000, 5))
     assert image.data == data and http.fetched == []
+
+
+def test_the_scaled_copy_keeps_the_images_shape() -> None:
+    """The proxy stretches to the size asked for; a 6016x4000 photo came back square."""
+    http = FakeHttp()
+    attachment = _attachment(b"", 40_000_000, http)
+    attachment.width, attachment.height = 6016, 4000
+    asyncio.run(read_attachment(attachment, 25_000_000, 5))
+    assert "width=2048&height=1362" in http.fetched[0]

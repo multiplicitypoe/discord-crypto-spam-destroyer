@@ -205,7 +205,15 @@ async def _read_scaled_down(attachment: discord.Attachment, timeout_s: float) ->
     http = getattr(attachment, "_http", None)
     if not proxy or http is None:
         return None
-    url = f"{proxy}{'&' if '?' in proxy else '?'}width={PROXY_DIM}&height={PROXY_DIM}&format=png"
+    # The proxy stretches to whatever width and height it is given, so both are
+    # worked out from the image's own shape. Without a known shape, width alone.
+    width, height = getattr(attachment, "width", None), getattr(attachment, "height", None)
+    if width and height:
+        scale = min(1.0, PROXY_DIM / max(width, height))
+        size = f"width={max(1, round(width * scale))}&height={max(1, round(height * scale))}"
+    else:
+        size = f"width={PROXY_DIM}"
+    url = f"{proxy}{'&' if '?' in proxy else '?'}{size}&format=png"
     try:
         return await asyncio.wait_for(http.get_from_cdn(url), timeout=timeout_s)
     except (asyncio.TimeoutError, discord.HTTPException) as exc:
