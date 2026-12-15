@@ -14,14 +14,7 @@ from discord_crypto_spam_destroyer.config import ResolvedSettings, Settings, loa
 from discord_crypto_spam_destroyer.models import VisionResult
 from discord_crypto_spam_destroyer.utils.image import DownloadedImage
 from discord_crypto_spam_destroyer.discord_ui.mod_report import (
-    ADD_HASHES_ID,
-    FALSE_POSITIVE_ID,
-    UNDO_FALSE_POSITIVE_ID,
-    RETIRED_BUTTON_IDS,
-    button_ids,
-    gallery_urls,
     HashActions,
-    LegacyReportView,
     ReportCard,
     attachment_names,
     build_files,
@@ -1039,15 +1032,13 @@ class CryptoSpamBot(discord.Client):
         self.report_store.prune(ttl_s)
         records = self.report_store.load_reports()
         restored = 0
-        stale_cards: list[tuple[discord.Message, discord.ui.View | None]] = []
-        cards_missing_false_positive: list[tuple[discord.Message, discord.ui.View]] = []
         for record in records:
             channel = await self._fetch_channel(record.channel_id)
-            if not channel:
+            if not channel or record.card is None:
                 self.report_store.delete_report(record.message_id)
                 continue
             try:
-                report_message = await channel.fetch_message(record.message_id)
+                await channel.fetch_message(record.message_id)
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 self.report_store.delete_report(record.message_id)
                 continue
@@ -1059,61 +1050,12 @@ class CryptoSpamBot(discord.Client):
                 record=record,
                 hash_role_ids=self._get_resolved_settings(record.guild_id).hash_role_ids,
             )
-            if record.card is not None:
-                # The view only routes the button press; the card is redrawn
-                # from the clicked message, so no images are needed here.
-                buttons = button_ids(report_message)
-                marked_by = "A mod" if UNDO_FALSE_POSITIVE_ID in buttons else None
-                self.add_view(
-                    ReportCard(record.card, [], actions, marked_by=marked_by), message_id=record.message_id
-                )
-                if marked_by is None and FALSE_POSITIVE_ID not in buttons:
-                    # Posted before the button existed. Redraw it with its images.
-                    redrawn = ReportCard(record.card, gallery_urls(report_message), actions)
-                    cards_missing_false_positive.append((report_message, redrawn))
-            else:
-                legacy = LegacyReportView(actions)
-                self.add_view(legacy, message_id=record.message_id)
-                buttons = {
-                    getattr(child, "custom_id", None)
-                    for row in report_message.components
-                    for child in getattr(row, "children", [])
-                }
-                if buttons & RETIRED_BUTTON_IDS:
-                    # Keep Add hashes only where the card already offered it.
-                    keep = legacy if ADD_HASHES_ID in buttons else None
-                    stale_cards.append((report_message, keep))
+            # The view only routes the button press; the card is redrawn from
+            # the clicked message, so no images are needed here.
+            self.add_view(ReportCard(record.card, [], actions), message_id=record.message_id)
             restored += 1
         if restored:
             logger.info("Restored %s report views", restored)
-        if stale_cards:
-            asyncio.create_task(self._strip_retired_buttons(stale_cards))
-        if cards_missing_false_positive:
-            asyncio.create_task(self._add_false_positive_buttons(cards_missing_false_positive))
-
-    async def _add_false_positive_buttons(self, cards: list[tuple[discord.Message, discord.ui.View]]) -> None:
-        """Give cards posted before the False positive button existed the button."""
-        added = 0
-        for card, view in cards:
-            try:
-                await card.edit(view=view)
-                added += 1
-            except discord.HTTPException:
-                logger.exception("Could not add the False positive button to card %s", card.id)
-        logger.info("Added the False positive button to %s older cards", added)
-
-    async def _strip_retired_buttons(
-        self, cards: list[tuple[discord.Message, discord.ui.View | None]]
-    ) -> None:
-        """Take Kick, Ban and Dismiss off cards posted before they were retired."""
-        stripped = 0
-        for card, view in cards:
-            try:
-                await card.edit(view=view)
-                stripped += 1
-            except discord.HTTPException:
-                logger.exception("Could not strip retired buttons from card %s", card.id)
-        logger.info("Stripped retired buttons from %s older cards", stripped)
 
     def _get_resolved_settings(self, guild_id: int) -> ResolvedSettings:
         cached = self._settings_cache.get(guild_id)

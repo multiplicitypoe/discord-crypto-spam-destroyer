@@ -145,6 +145,13 @@ def test_images_added_by_an_edit_are_timed_from_the_edit(harness, caplog):
     assert "asking for my cat" in caplog.text
 
 
+def test_an_image_taken_off_the_denylist_is_not_acted_on_by_hash(harness):
+    bot, log, _ = harness
+    bot.hash_store.remove([compute_phash(_png(1))])
+    asyncio.run(bot.on_message(_message([1])))
+    assert "deleted" not in log and "softban" not in log
+
+
 def test_a_post_with_no_known_image_still_goes_to_openai(harness):
     bot, log, _ = harness
     asyncio.run(bot.on_message(_message([4, 5, 6])))

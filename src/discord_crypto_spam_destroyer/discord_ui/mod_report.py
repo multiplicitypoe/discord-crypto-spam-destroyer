@@ -6,16 +6,14 @@ images are not on the denylist yet. Moderators pressed it about 160 times in
 seven months. Kick and Ban were never pressed in 933 cards, and Dismiss only
 ever marked a card that had nothing left to do, so they are gone.
 
-"False positive" is on every card. The scan once kicked a member for two poe2db
-screenshots, and that card still offered to put both on the denylist, where they
-would have banned the next person to post them. Pressing it takes the Add hashes
-button away and greys the card out. It is easy to press by accident, so the
-greyed card has an Undo button that puts the card back as it was.
+"False positive" is on every card, before and after Add hashes. It takes the
+post's images off the denylist, so the bot stops acting on them, and greys the
+card out. Undo puts back the card and exactly the images that press took off.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 import discord
@@ -31,9 +29,6 @@ logger = logging.getLogger("discord_crypto_spam_destroyer")
 ADD_HASHES_ID = "report_add_hashes"
 FALSE_POSITIVE_ID = "report_false_positive"
 UNDO_FALSE_POSITIVE_ID = "report_undo_false_positive"
-CARD_BUTTON_IDS = frozenset({ADD_HASHES_ID, FALSE_POSITIVE_ID, UNDO_FALSE_POSITIVE_ID})
-# Buttons on the older embed cards, stripped from them when the bot restarts.
-RETIRED_BUTTON_IDS = frozenset({"report_kick", "report_ban", "report_ignore"})
 
 ACCENT_REMOVED = discord.Colour.red()
 ACCENT_REVIEW = discord.Colour.orange()
@@ -145,7 +140,7 @@ def build_files(images: Sequence[DownloadedImage]) -> list[discord.File]:
 
 @dataclass
 class HashActions:
-    """What the Add hashes button needs to do its job and redraw the card."""
+    """What the card's buttons need to do their job and redraw it."""
 
     hash_store: FileHashStore
     all_hashes: list[str]
@@ -154,26 +149,26 @@ class HashActions:
     record: ReportRecord | None = None
     new_hashes: int | None = None
     hash_role_ids: tuple[int, ...] = ()
+    # The card as it stands now, shared by every redraw of it.
+    card: dict | None = None
 
 
 class ReportCard(ui.LayoutView):
-    def __init__(
-        self,
-        card: dict,
-        image_urls: Sequence[str],
-        actions: HashActions | None = None,
-        note: str | None = None,
-        marked_by: str | None = None,
-    ) -> None:
-        """marked_by is the mod who called it a false positive; the card is then drawn greyed out with Undo."""
-        super().__init__(timeout=None)
-        self.card = card  # always the card as first posted, so Undo can put it back
-        self.actions = actions
-        if marked_by is not None:
-            card = false_positive_card(card)
-            note = f"-# {marked_by} marked this a false positive. Nothing from it went on the denylist."
+    """The card, drawn from its stored data.
 
-        heading = f"### [{card['title']}]({card['message_url']})\n{card['author_line']}"
+    What mods have pressed is part of that data, so a card looks and works the
+    same after a restart: "added" is the line saying who added hashes, and
+    "false_positive" is who marked it and which hashes that took off.
+    """
+
+    def __init__(self, card: dict, image_urls: Sequence[str], actions: HashActions | None = None) -> None:
+        super().__init__(timeout=None)
+        self.actions = actions
+        if actions is not None:
+            actions.card = card
+        marked = card.get("false_positive")
+
+        heading = f"### [{_title(card)}]({card['message_url']})\n{card['author_line']}"
         if card.get("roles"):
             heading += f"\n-# {card['roles']}"
         # No avatar: on a scam post it is the scammer's, which tells a mod nothing.
@@ -185,39 +180,32 @@ class ReportCard(ui.LayoutView):
             children.append(ui.MediaGallery(*(discord.MediaGalleryItem(url) for url in image_urls[:10])))
         children.append(ui.TextDisplay(f"-# {card['footer']}"))
 
-        if note:
-            children.append(ui.Separator())
-            children.append(ui.TextDisplay(note))
-            if marked_by is not None and actions is not None:
-                undo: ui.Button = ui.Button(
-                    label="Undo", style=discord.ButtonStyle.secondary, custom_id=UNDO_FALSE_POSITIVE_ID
-                )
-                undo.callback = self._undo_false_positive
-                children.append(ui.ActionRow(undo))
+        lines: list[str] = []
+        buttons: list[ui.Button] = []
+        if card.get("added"):
+            lines.append(f"-# {card['added']}")
+        if marked:
+            lines.append(f"-# {_marked_line(marked)}")
+            buttons.append(self._button("Undo", UNDO_FALSE_POSITIVE_ID, self._undo_false_positive))
         else:
-            buttons: list[ui.Button] = []
-            if card.get("suggestion"):
-                children.append(ui.Separator())
-                children.append(ui.TextDisplay(f"**To do:** {card['suggestion']}"))
+            if card.get("suggestion") and not card.get("added"):
+                lines.append(f"**To do:** {card['suggestion']}")
                 if actions is not None and actions.new_hashes != 0:
                     label = hash_add_label(actions.new_hashes) if actions.new_hashes else "Add hashes"
-                    add: ui.Button = ui.Button(
-                        label=label, style=discord.ButtonStyle.primary, custom_id=ADD_HASHES_ID
+                    buttons.append(
+                        self._button(label, ADD_HASHES_ID, self._add_hashes, discord.ButtonStyle.primary)
                     )
-                    add.callback = self._add_hashes
-                    buttons.append(add)
-            if actions is not None:
-                wrong: ui.Button = ui.Button(
-                    label="False positive", style=discord.ButtonStyle.secondary, custom_id=FALSE_POSITIVE_ID
-                )
-                wrong.callback = self._false_positive
-                buttons.append(wrong)
-            if buttons:
-                if not card.get("suggestion"):
-                    children.append(ui.Separator())
-                children.append(ui.ActionRow(*buttons))
+            buttons.append(self._button("False positive", FALSE_POSITIVE_ID, self._false_positive))
+        if actions is None:
+            buttons = []
+        if lines or buttons:
+            children.append(ui.Separator())
+        if lines:
+            children.append(ui.TextDisplay("\n".join(lines)))
+        if buttons:
+            children.append(ui.ActionRow(*buttons))
 
-        if card.get("false_positive"):
+        if marked:
             accent = ACCENT_FALSE_POSITIVE
         elif card.get("needs_review"):
             accent = ACCENT_REVIEW
@@ -225,97 +213,90 @@ class ReportCard(ui.LayoutView):
             accent = ACCENT_REMOVED
         self.add_item(ui.Container(*children, accent_colour=accent))
 
+    @staticmethod
+    def _button(label: str, custom_id: str, callback, style=discord.ButtonStyle.secondary) -> ui.Button:
+        button: ui.Button = ui.Button(label=label, style=style, custom_id=custom_id)
+        button.callback = callback
+        return button
+
     @property
     def has_button(self) -> bool:
-        return any(getattr(item, "custom_id", None) in CARD_BUTTON_IDS for item in self.walk_children())
+        return any(isinstance(item, ui.Button) for item in self.walk_children())
+
+    # A second tap can arrive before the card has redrawn, or the redraw can
+    # fail. Each press checks the card as it stands, so a repeat only redraws it.
+    #
+    # The old view is never stopped: the redrawn one can have a button with the
+    # same id, and stopping the old one would stop discord.py listening for it.
 
     async def _add_hashes(self, interaction: discord.Interaction) -> None:
         if self.actions is None or not await _is_mod(interaction, self.actions):
             return
-        result = add_new_hashes(self.actions, interaction.user)
-        image_urls = gallery_urls(interaction.message) if interaction.message else []
-        actor = interaction.user.mention if interaction.user else "Someone"
-        redrawn = ReportCard(self.card, image_urls, note=f"-# {actor}: {result}")
-        await interaction.response.edit_message(view=redrawn)
-        if self.actions.record is not None:
-            self.actions.report_store.delete_report(self.actions.record.message_id)
-        self.stop()
+        card = self.actions.card
+        if not card.get("added"):
+            result = add_new_hashes(self.actions, interaction.user)
+            self._save({**card, "added": f"{_mention(interaction)}: {result}"})
+        await self._redraw(interaction)
 
     async def _false_positive(self, interaction: discord.Interaction) -> None:
         if self.actions is None or not await _is_mod(interaction, self.actions):
             return
-        logger.info(
-            "Mod action: false positive marked by %s on report %s",
-            interaction.user,
-            interaction.message.id if interaction.message else None,
-        )
-        image_urls = gallery_urls(interaction.message) if interaction.message else []
-        actor = interaction.user.mention if interaction.user else "Someone"
-        # The report stays in the store, so Undo still works after a restart.
-        await interaction.response.edit_message(
-            view=ReportCard(self.card, image_urls, self.actions, marked_by=actor)
-        )
-        self.stop()
+        card = self.actions.card
+        if not card.get("false_positive"):
+            removed = self.actions.hash_store.remove(self.actions.all_hashes)
+            self._log_press("false positive marked", interaction, removed, "taken off")
+            self._save({**card, "false_positive": {"by": _mention(interaction), "removed": removed}})
+        await self._redraw(interaction)
 
     async def _undo_false_positive(self, interaction: discord.Interaction) -> None:
         if self.actions is None or not await _is_mod(interaction, self.actions):
             return
+        card = self.actions.card
+        marked = card.get("false_positive")
+        if marked:
+            for phash in marked["removed"]:
+                self.actions.hash_store.add(phash)
+            self._log_press("false positive undone", interaction, marked["removed"], "put back on")
+            self._save({key: value for key, value in card.items() if key != "false_positive"})
+        await self._redraw(interaction)
+
+    def _log_press(self, what: str, interaction: discord.Interaction, hashes: Sequence[str], change: str) -> None:
         logger.info(
-            "Mod action: false positive undone by %s on report %s",
+            "Mod action: %s by %s on report %s (hashes %s the denylist: %s)",
+            what,
             interaction.user,
             interaction.message.id if interaction.message else None,
+            change,
+            ", ".join(hashes) or "none",
         )
-        image_urls = gallery_urls(interaction.message) if interaction.message else []
-        await interaction.response.edit_message(view=ReportCard(self.card, image_urls, self.actions))
-        self.stop()
 
-
-def false_positive_card(card: dict) -> dict:
-    """The card redrawn as a mistake: retitled, greyed out, nothing left to do."""
-    title = "Not a scam, removed by mistake" if card.get("title") == "Crypto scam removed" else "Not a scam"
-    return {**card, "title": title, "suggestion": None, "needs_review": False, "false_positive": True}
-
-
-def button_ids(message: discord.Message) -> set[str]:
-    """The custom ids of every button on a message, components v2 or not."""
-    ids: set[str] = set()
-
-    def walk(components) -> None:
-        for component in components or []:
-            custom_id = getattr(component, "custom_id", None)
-            if custom_id:
-                ids.add(custom_id)
-            walk(getattr(component, "children", None) or getattr(component, "components", None))
-
-    walk(message.components)
-    return ids
-
-
-class LegacyReportView(discord.ui.View):
-    """Keeps Add hashes working on embed cards posted before the redesign.
-
-    Those cards age out of the report store after a week; then this can go.
-    """
-
-    def __init__(self, actions: HashActions) -> None:
-        super().__init__(timeout=None)
-        self.actions = actions
-
-    @discord.ui.button(label="Add hashes", style=discord.ButtonStyle.primary, custom_id=ADD_HASHES_ID)
-    async def add_hash_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await _is_mod(interaction, self.actions):
-            return
-        result = add_new_hashes(self.actions, interaction.user)
-        actor = interaction.user.mention if interaction.user else "Someone"
-        embed = interaction.message.embeds[0] if interaction.message and interaction.message.embeds else None
-        if embed is not None:
-            embed.add_field(name="Action taken", value=f"Action by {actor}: {result}", inline=False)
-            await interaction.response.edit_message(embed=embed, view=None)
-        else:
-            await interaction.response.edit_message(view=None)
+    def _save(self, card: dict) -> None:
+        self.actions.card = card
         if self.actions.record is not None:
-            self.actions.report_store.delete_report(self.actions.record.message_id)
-        self.stop()
+            self.actions.record = replace(self.actions.record, card=card)
+            self.actions.report_store.save_report(self.actions.record)
+
+    async def _redraw(self, interaction: discord.Interaction) -> None:
+        image_urls = gallery_urls(interaction.message) if interaction.message else []
+        await interaction.response.edit_message(view=ReportCard(self.actions.card, image_urls, self.actions))
+
+
+def _mention(interaction: discord.Interaction) -> str:
+    return interaction.user.mention if interaction.user else "Someone"
+
+
+def _title(card: dict) -> str:
+    if not card.get("false_positive"):
+        return card["title"]
+    return "Not a scam, removed by mistake" if card["title"] == "Crypto scam removed" else "Not a scam"
+
+
+def _marked_line(marked: dict) -> str:
+    line = f"{marked['by']} marked this a false positive"
+    count = len(marked["removed"])
+    if count:
+        line += f" and took {count} {'image' if count == 1 else 'images'} off the denylist"
+    return line
 
 
 def gallery_urls(message: discord.Message) -> list[str]:

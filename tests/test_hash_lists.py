@@ -64,6 +64,31 @@ def test_promote_moves_local_hashes_into_the_default_list(store, tmp_path) -> No
     assert store.load() == {SHIPPED_1, MINE}
 
 
+def test_taking_hashes_off_leaves_the_tracked_list_alone_and_survives_a_newer_one(store, tmp_path) -> None:
+    default_before = (tmp_path / "default.txt").read_bytes()
+    store.add(MINE)
+    assert store.remove([SHIPPED_1, MINE, SHIPPED_2]) == [SHIPPED_1, MINE]
+    assert store.load() == set()
+    assert (tmp_path / "default.txt").read_bytes() == default_before
+    (tmp_path / "default.txt").write_text(f"{SHIPPED_1}\n{SHIPPED_2}\n{MINE}\n")
+    assert store.load() == {SHIPPED_2}
+
+
+def test_adding_a_hash_again_puts_it_back(store) -> None:
+    store.add(MINE)
+    for phash in store.remove([SHIPPED_1, MINE]):
+        store.add(phash)
+    assert store.load() == {SHIPPED_1, MINE}
+
+
+def test_promote_drops_hashes_that_were_taken_off(store, tmp_path) -> None:
+    store.add(MINE)
+    store.remove([SHIPPED_1])
+    assert store.promote() == 1
+    assert lines(tmp_path / "default.txt") == [MINE]
+    assert store.load() == {MINE}
+
+
 def test_promote_without_a_default_list_says_so(tmp_path) -> None:
     with pytest.raises(ValueError):
         FileHashStore(tmp_path / "local.txt").promote()
@@ -80,7 +105,7 @@ def test_pulling_a_newer_default_list_does_not_conflict_with_local_hashes(tmp_pa
     upstream = tmp_path / "upstream"
     (upstream / "data").mkdir(parents=True)
     git(upstream, "init", "-q")
-    (upstream / ".gitignore").write_text("data/bad_hashes.txt\n")
+    (upstream / ".gitignore").write_text("data/bad_hashes.txt\ndata/removed_bad_hashes.txt\n")
     (upstream / "data" / "default_bad_hashes.txt").write_text(f"{SHIPPED_1}\n")
     git(upstream, "add", "-A")
     git(upstream, "commit", "-q", "-m", "first list")

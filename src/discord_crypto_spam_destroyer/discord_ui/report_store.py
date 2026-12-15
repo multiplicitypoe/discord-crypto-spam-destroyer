@@ -17,8 +17,9 @@ class ReportRecord:
     allow_hash_add: bool
     all_hashes: list[str]
     created_at: float
-    # The text of a components v2 card, so it can be redrawn after a button
-    # press or a restart. None marks an older embed card.
+    # The card's text and what mods have pressed on it, so it can be redrawn
+    # after a button press or a restart. None marks an embed card from before
+    # components v2, which no longer has working buttons.
     card: dict | None = field(default=None, hash=False)
 
 

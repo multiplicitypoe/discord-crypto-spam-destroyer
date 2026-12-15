@@ -40,6 +40,9 @@ class HashStore:
     def add(self, phash: str) -> None:
         raise NotImplementedError
 
+    def remove(self, phashes: Iterable[str]) -> list[str]:
+        raise NotImplementedError
+
 
 def _read_hashes(path: Path | None) -> set[str]:
     if path is None or not path.exists():
@@ -60,13 +63,21 @@ class FileHashStore(HashStore):
     The default list ships with the repository and is replaced when you pull.
     The local list is untracked and holds whatever moderators add, so pulling a
     newer default list never conflicts with it. Matching uses both.
+
+    Hashes moderators take off are kept in a third list, next to the local one,
+    which overrides the other two. That is how a hash from the default list can
+    be taken off without editing the tracked file.
     """
 
     path: Path
     default_path: Path | None = None
 
+    @property
+    def removed_path(self) -> Path:
+        return self.path.with_name(f"removed_{self.path.name}")
+
     def load(self) -> set[str]:
-        return _read_hashes(self.default_path) | _read_hashes(self.path)
+        return (_read_hashes(self.default_path) | _read_hashes(self.path)) - _read_hashes(self.removed_path)
 
     def add(self, phash: str) -> None:
         if is_degenerate_phash(phash):
@@ -76,10 +87,25 @@ class FileHashStore(HashStore):
             return
         if phash in self.load():
             return
-        _write_hashes(self.path, _read_hashes(self.path) | {phash})
+        removed = _read_hashes(self.removed_path)
+        if phash in removed:
+            _write_hashes(self.removed_path, removed - {phash})
+        if phash not in _read_hashes(self.default_path):
+            _write_hashes(self.path, _read_hashes(self.path) | {phash})
+
+    def remove(self, phashes: Iterable[str]) -> list[str]:
+        """Take these off the denylist. Returns the ones that were on it; add() puts one back."""
+        listed = self.load()
+        taken = [phash for phash in dict.fromkeys(phashes) if phash in listed]
+        if taken:
+            _write_hashes(self.removed_path, _read_hashes(self.removed_path) | set(taken))
+            _write_hashes(self.path, _read_hashes(self.path) - set(taken))
+        return taken
 
     def promote(self) -> int:
         """Move the local list into the default list and return how many were new.
+
+        Hashes moderators took off leave the default list too.
 
         For whoever maintains the repository: run it, then commit the default list.
         """
@@ -87,10 +113,13 @@ class FileHashStore(HashStore):
             raise ValueError("there is no default list to promote into")
         local = _read_hashes(self.path)
         default = _read_hashes(self.default_path)
-        new = {phash for phash in local if not is_degenerate_phash(phash)} - default
-        if new:
-            _write_hashes(self.default_path, default | new)
+        removed = _read_hashes(self.removed_path)
+        new = {phash for phash in local if not is_degenerate_phash(phash)} - default - removed
+        if new or removed & default:
+            _write_hashes(self.default_path, (default | new) - removed)
         _write_hashes(self.path, _read_hashes(self.path) - local)
+        if removed:
+            _write_hashes(self.removed_path, set())
         return len(new)
 
 

@@ -9,6 +9,9 @@ import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+from discord.ui.view import ViewStore
+
 from discord_crypto_spam_destroyer.bot import CryptoSpamBot
 from discord_crypto_spam_destroyer.discord_ui import mod_report
 from discord_crypto_spam_destroyer.discord_ui.report_store import ReportRecord, ReportStore
@@ -23,6 +26,7 @@ from discord_crypto_spam_destroyer.discord_ui.mod_report import (
     describe_outcome,
     suggested_next_step,
 )
+from discord_crypto_spam_destroyer.hashes.store import FileHashStore
 from discord_crypto_spam_destroyer.utils.image import DownloadedImage
 
 
@@ -84,90 +88,121 @@ def test_a_card_with_images_to_add_offers_both_buttons():
     assert _button_ids(view) == {ADD_HASHES_ID, FALSE_POSITIVE_ID}
 
 
-def test_a_false_positive_card_offers_only_undo_and_says_who_marked_it():
-    view = ReportCard(_card(suggestion=suggested_next_step(2, False)), ["attachment://image_1.png"], _actions(2),
-                      marked_by="<@1>")
-    text = _text(view)
-    assert _button_ids(view) == {UNDO_FALSE_POSITIVE_ID}
-    assert "To do" not in text
-    assert "<@1>" in text
+SHIPPED, ADDED, NEW, ELSEWHERE = "a5a5a5a5a5a5a5a5", "c3c3c3c3c3c3c3c3", "5a5a5a5a5a5a5a5a", "3c3c3c3c3c3c3c3c"
 
 
-class _Presses:
-    """Presses buttons the way Discord does: by custom id, through discord.py's own view store."""
+class _Channel:
+    """One posted card, pressed the way Discord does it: by custom id, through discord.py's own view store."""
 
-    def __init__(self, view, monkeypatch):
-        import discord
-        from discord.ui.view import ViewStore
+    def __init__(self, tmp_path, monkeypatch):
+        async def yes(*_):
+            return True
 
-        monkeypatch.setattr(mod_report, "_is_mod", self._yes)
-        self.store = ViewStore(SimpleNamespace())
-        self.message = SimpleNamespace(id=7, components=[], attachments=[], flags=discord.MessageFlags(components_v2=True))
+        monkeypatch.setattr(mod_report, "_is_mod", yes)
+        (tmp_path / "default.txt").write_text(f"{SHIPPED}\n{ELSEWHERE}\n")
+        self.denylist = FileHashStore(tmp_path / "local.txt", tmp_path / "default.txt")
+        self.denylist.add(ADDED)
+        self.reports = ReportStore(tmp_path / "reports.json")
+        card = _card(suggestion=suggested_next_step(1, False))
+        record = ReportRecord(message_id=7, channel_id=1, guild_id=1, author_id=9, mod_role_id=1, allow_hash_add=True,
+                              all_hashes=[SHIPPED, ADDED, NEW], created_at=time.time(), card=card)
+        self.reports.save_report(record)
+        self.actions = HashActions(hash_store=self.denylist, all_hashes=record.all_hashes, mod_role_id=1,
+                                   report_store=self.reports, record=record, new_hashes=1)
+        self.message = SimpleNamespace(id=7, components=[], attachments=[])
+        self._listen(ReportCard(card, [], self.actions))
+
+    def _listen(self, view):
+        self.views = ViewStore(SimpleNamespace())
         self.shown = view
-        self.store.add_view(view, 7)
-
-    async def _yes(self, *_):
-        return True
+        self.views.add_view(view, 7)
 
     async def _edit(self, *, view):
         self.shown = view
-        if not view.is_finished() and view.is_dispatchable():
-            self.store.add_view(view, 7)
+        self.views.add_view(view, 7)
 
-    async def press(self, custom_id):
-        item = self.store._views.get(7, {}).get((2, custom_id))
+    def button(self, custom_id):
+        item = self.views._views.get(7, {}).get((2, custom_id))
         assert item is not None, f"nothing is listening for {custom_id}"
-        await item.callback(SimpleNamespace(
+        return item
+
+    async def press(self, custom_id, button=None):
+        await (button or self.button(custom_id)).callback(SimpleNamespace(
             message=self.message, user=SimpleNamespace(mention="<@1>"),
             response=SimpleNamespace(edit_message=self._edit)))
 
+    async def restart(self):
+        async def found(_):
+            return SimpleNamespace(fetch_message=found)
 
-def test_a_false_positive_press_can_be_undone_and_made_again(monkeypatch):
+        bot = CryptoSpamBot.__new__(CryptoSpamBot)
+        bot.settings = SimpleNamespace(report_store_ttl_hours=1)
+        bot.report_store, bot.hash_store = self.reports, self.denylist
+        bot._get_resolved_settings = lambda _: SimpleNamespace(hash_role_ids=())
+        bot._fetch_channel = found
+        bot.add_view = lambda view, message_id: self._listen(view)
+        self.views = None
+        await bot._restore_persistent_views()
+
+
+@pytest.fixture
+def channel(tmp_path, monkeypatch):
+    return _Channel(tmp_path, monkeypatch)
+
+
+def test_a_false_positive_takes_only_that_posts_images_off_the_denylist(channel):
+    asyncio.run(channel.press(FALSE_POSITIVE_ID))
+    assert channel.denylist.load() == {ELSEWHERE}
+    assert _button_ids(channel.shown) == {UNDO_FALSE_POSITIVE_ID}
+    assert "<@1>" in _text(channel.shown) and "2 images" in _text(channel.shown)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_undo_puts_back_the_card_and_the_denylist(channel, restart):
     async def run():
-        live = ReportCard(_card(suggestion=suggested_next_step(2, False)), [], _actions(2))
-        mod = _Presses(live, monkeypatch)
-        before = _text(live), _button_ids(live)
+        before = channel.denylist.load(), _text(channel.shown), _button_ids(channel.shown)
         for _ in range(2):
-            await mod.press(FALSE_POSITIVE_ID)
-            assert _button_ids(mod.shown) == {UNDO_FALSE_POSITIVE_ID}
-            await mod.press(UNDO_FALSE_POSITIVE_ID)
-            assert (_text(mod.shown), _button_ids(mod.shown)) == before
+            await channel.press(FALSE_POSITIVE_ID)
+            if restart:
+                await channel.restart()
+            await channel.press(UNDO_FALSE_POSITIVE_ID)
+            assert (channel.denylist.load(), _text(channel.shown), _button_ids(channel.shown)) == before
 
     asyncio.run(run())
 
 
-def test_undo_still_works_after_a_restart(monkeypatch, tmp_path):
-    """The bot redraws nothing on restart; it only has to listen for the right button."""
+@pytest.mark.parametrize("restart", [False, True])
+def test_hashes_added_by_mistake_can_be_taken_off_again(channel, restart):
     async def run():
-        card = _card(suggestion=suggested_next_step(2, False))
-        store = ReportStore(tmp_path / "reports.json")
-        record = ReportRecord(message_id=7, channel_id=1, guild_id=1, author_id=9, mod_role_id=1,
-                              allow_hash_add=True, all_hashes=["a"], created_at=time.time(), card=card)
-        store.save_report(record)
-        actions = HashActions(hash_store=None, all_hashes=["a"], mod_role_id=1, report_store=store, record=record)
-        await _Presses(ReportCard(card, [], actions), monkeypatch).press(FALSE_POSITIVE_ID)
+        await channel.press(ADD_HASHES_ID)
+        assert NEW in channel.denylist.load()
+        if restart:
+            await channel.restart()
+        assert _button_ids(channel.shown) == {FALSE_POSITIVE_ID}
+        await channel.press(FALSE_POSITIVE_ID)
+        assert channel.denylist.load() == {ELSEWHERE}
+        await channel.press(UNDO_FALSE_POSITIVE_ID)
+        assert channel.denylist.load() == {ELSEWHERE, SHIPPED, ADDED, NEW}
 
-        bot = CryptoSpamBot.__new__(CryptoSpamBot)
-        bot.settings = SimpleNamespace(report_store_ttl_hours=1)
-        bot.report_store = store
-        bot.hash_store = None
-        bot._get_resolved_settings = lambda _: SimpleNamespace(hash_role_ids=())
-        greyed = SimpleNamespace(components=[SimpleNamespace(custom_id=UNDO_FALSE_POSITIVE_ID)])
+    asyncio.run(run())
 
-        async def fetch_message(_):
-            return greyed
 
-        async def fetch_channel(_):
-            return SimpleNamespace(fetch_message=fetch_message)
+@pytest.mark.parametrize("first_redraw_fails", [False, True])
+def test_a_second_tap_does_not_lose_what_undo_puts_back(channel, first_redraw_fails):
+    async def run():
+        tapped = channel.button(FALSE_POSITIVE_ID)
+        if first_redraw_fails:
+            async def fail(**_):
+                raise ConnectionError
 
-        listening = []
-        bot._fetch_channel = fetch_channel
-        bot.add_view = lambda view, message_id: listening.append(view)
-        await bot._restore_persistent_views()
-        mod = _Presses(listening[0], monkeypatch)
-        await mod.press(UNDO_FALSE_POSITIVE_ID)
-        assert FALSE_POSITIVE_ID in _button_ids(mod.shown)
-        assert "Crypto scam removed" in _text(mod.shown)
+            edit, channel._edit = channel._edit, fail
+            with pytest.raises(ConnectionError):
+                await channel.press(FALSE_POSITIVE_ID, tapped)
+            channel._edit = edit
+        await channel.press(FALSE_POSITIVE_ID, tapped)
+        await channel.press(FALSE_POSITIVE_ID, tapped)
+        await channel.press(UNDO_FALSE_POSITIVE_ID)
+        assert channel.denylist.load() == {ELSEWHERE, SHIPPED, ADDED}
 
     asyncio.run(run())
 
@@ -179,12 +214,6 @@ def test_new_images_get_a_to_do_line_and_the_add_button():
     assert "**To do:** Add the 2 images" in _text(view)
     labels = [getattr(i, "label", None) for i in view.walk_children() if getattr(i, "custom_id", None) == ADD_HASHES_ID]
     assert labels == ["Add 2 new hashes"]
-
-
-def test_a_pressed_card_shows_who_did_what_and_loses_the_button():
-    view = ReportCard(_card(suggestion="x"), [], None, note="-# <@1>: added 2 hashes to the denylist")
-    assert not view.has_button
-    assert "added 2 hashes" in _text(view)
 
 
 def test_outcomes_read_plainly():

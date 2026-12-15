@@ -21,7 +21,7 @@ These scams are repetitive, but hard to catch with the native Discord Automodera
   - Elsewhere, images from one account count together across its posts for two minutes once those posts span two channels, so a scam sprayed as single-image posts still reaches the minimum. `SPLIT_POST_MIN_CHANNELS` sets the channel count.
   - This uses `gpt-6-luna` by default with reasoning off, which analyzes about 100 images per $0.01 after automatic resizing.
 - `/add_hash` slash command lets mods upload an image to add its hash to the auto-delete/kick list.
-- Posts a report card to the mod channel, built with Discord components v2: a link to the post, how many seconds it was up (from the edit, if that's what added the images), why it was caught, and the images. When some of the images are not on the denylist yet, the card says so and offers an Add hashes button. Every card also has a False positive button, which greys the card out and takes Add hashes away so a mistake can't end up on the denylist. Undo on the greyed card puts it back.
+- Posts a report card to the mod channel, built with Discord components v2: a link to the post, how many seconds it was up (from the edit, if that's what added the images), why it was caught, and the images. When some of the images are not on the denylist yet, the card says so and offers an Add hashes button. Every card also has a False positive button, which takes the post's images off the denylist and greys the card out. Undo on the greyed card puts both back.
 
 ## Screenshots
 
@@ -144,7 +144,7 @@ Optional (defaults shown):
 ## Slash command
 
 `/add_hash` - Upload an image to add its perceptual hash to the denylist. Use this when you spot a scam image before the model does. Mods can use it, as can anyone who can kick or ban and any role in `HASH_ROLE_IDS`. 
-* Hashes live in two files under `data/`. `default_bad_hashes.txt` ships with this repo and changes when you pull. `bad_hashes.txt` is yours: this command and the Report button write only there, and git ignores it, so pulling never conflicts with hashes you added. The bot checks both.
+* Hashes live in two files under `data/`. `default_bad_hashes.txt` ships with this repo and changes when you pull. `bad_hashes.txt` is yours: this command and the Report button write only there, and git ignores it, so pulling never conflicts with hashes you added. The bot checks both. Hashes taken off with the False positive button go in `removed_bad_hashes.txt` beside your list, which git also ignores and which overrides the other two. Adding a hash again takes it back out of there.
 * To hash a batch of images you know are scams, drop them in `data/known_bad_scam_images` and run `make hashes`. That adds to the default list, so run it only when you are changing the repo.
 * If you maintain the repo and want hashes added through Discord to ship with it, run `make promote-hashes` and commit `data/default_bad_hashes.txt`.
 * If you upgraded from a version that tracked `data/bad_hashes.txt` and `git pull` stops over it, run `cp data/bad_hashes.txt /tmp/mine && git checkout data/bad_hashes.txt && git pull && cp /tmp/mine data/bad_hashes.txt`.
