@@ -9,9 +9,12 @@ parallel scan returns on the first confident verdict.
 """
 import asyncio
 import io
+import logging
 import random
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import discord
 import pytest
 from PIL import Image
 
@@ -117,6 +120,29 @@ def test_the_post_is_deleted_before_the_slow_images_arrive(harness):
     assert log.count("deleted") == 1
     assert "softban" in log
     assert not any(entry.startswith("classified") for entry in log)
+
+
+def test_images_added_by_an_edit_are_timed_from_the_edit(harness, caplog):
+    """The wait before the edit belongs to whoever posted it, not the bot."""
+    bot, _, _ = harness
+    reported = {}
+
+    async def send_report(message, author, **kwargs):
+        reported["timing"] = kwargs["timing"]
+
+    bot._report_allowed = lambda *a, **k: True
+    bot._send_report = send_report
+    now = datetime.now(timezone.utc)
+    post = _message([1])
+    post.id = discord.utils.time_snowflake(now - timedelta(seconds=60))
+    post.edited_at = now
+    edit = SimpleNamespace(message=post, cached_message=SimpleNamespace(content="anyone selling a mirror, asking for my cat"))
+    with caplog.at_level(logging.INFO):
+        asyncio.run(bot.on_raw_message_edit(edit))
+    timing = reported["timing"]
+    assert timing.edited
+    assert timing.deleted - timing.start < 30
+    assert "asking for my cat" in caplog.text
 
 
 def test_a_post_with_no_known_image_still_goes_to_openai(harness):

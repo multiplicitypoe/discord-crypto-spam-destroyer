@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -57,20 +57,25 @@ def _is_known(phash: str | None, known_bad: set[str]) -> bool:
 
 
 class _Timing:
-    """Seconds from the moment a post was made, read off its snowflake."""
+    """Seconds from the moment a post had its images: when it was made, or the edit that added them."""
 
-    def __init__(self, message_id: int, received: float) -> None:
+    def __init__(self, message_id: int, received: float, edited_at: datetime | None = None) -> None:
         self.posted = discord.utils.snowflake_time(message_id).timestamp()
+        # A link preview loading is an edit event too, but has no edit time.
+        self.edited = edited_at is not None
+        self.start = edited_at.timestamp() if edited_at is not None else self.posted
         self.received = received
         self.matched: float | None = None
         self.deleted: float | None = None
 
     def describe(self) -> str:
-        parts = [f"received +{self.received - self.posted:.2f}s"]
+        parts = [f"received +{self.received - self.start:.2f}s"]
         if self.matched is not None:
-            parts.append(f"detected +{self.matched - self.posted:.2f}s")
+            parts.append(f"detected +{self.matched - self.start:.2f}s")
         if self.deleted is not None:
-            parts.append(f"deleted +{self.deleted - self.posted:.2f}s")
+            parts.append(f"deleted +{self.deleted - self.start:.2f}s")
+        if self.edited:
+            parts.append(f"edited {self.start - self.posted:.2f}s after posting")
         return ", ".join(parts)
 
 
@@ -133,7 +138,7 @@ class CryptoSpamBot(discord.Client):
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
         # Images can arrive after a post is made: an image link once Discord has
         # unfurled it, or files a script adds in an edit.
-        await self._handle(payload.message, only_if_new=True, edited=True)
+        await self._handle(payload.message, only_if_new=True, edit=payload)
 
     def _as_posted(self, message: discord.Message):
         """The message with its responsible member as author, or None to ignore it."""
@@ -145,7 +150,12 @@ class CryptoSpamBot(discord.Client):
             return None
         return message if person is message.author else PostedBy(message, person)
 
-    async def _handle(self, message: discord.Message, only_if_new: bool = False, edited: bool = False) -> None:
+    async def _handle(
+        self,
+        message: discord.Message,
+        only_if_new: bool = False,
+        edit: discord.RawMessageUpdateEvent | None = None,
+    ) -> None:
         posted = self._as_posted(message)
         if posted is None:
             return
@@ -154,19 +164,39 @@ class CryptoSpamBot(discord.Client):
         new = self.seen_images.take_new(posted.id, (a.id for a in attachments))
         if not attachments or (only_if_new and not new):
             return
-        if edited:
+        if edit is not None:
             logger.info("Message %s gained images after it was posted; scanning it", posted.id)
         if posted is not message:
             logger.info("Message %s was posted by an app %s ran", posted.id, posted.author.id)
-        await self._process_message(posted)
+        await self._process_message(posted, edit=edit)
 
-    async def _process_message(self, message: discord.Message, force_scan: bool = False) -> None:
+    def _log_catch(
+        self, message_id: int, how: str, timing: _Timing, edit: discord.RawMessageUpdateEvent | None
+    ) -> None:
+        logger.info("Message %s timing (%s): %s", message_id, how, timing.describe())
+        if edit is not None:
+            # What the post said first might give these away before the images arrive.
+            before = edit.cached_message
+            logger.info(
+                "Message %s text before the edit: %s",
+                message_id,
+                "not cached" if before is None else repr(before.content),
+            )
+
+    async def _process_message(
+        self,
+        message: discord.Message,
+        force_scan: bool = False,
+        edit: discord.RawMessageUpdateEvent | None = None,
+    ) -> None:
         attachments = image_attachments(message)
         if not attachments:
             return
 
         handler_start = time.monotonic()
-        timing = _Timing(message.id, received=time.time())
+        timing = _Timing(
+            message.id, received=time.time(), edited_at=edit.message.edited_at if edit is not None else None
+        )
         if message.guild is None:
             logger.info("Message %s missing guild before processing", message.id)
             return
@@ -327,7 +357,7 @@ class CryptoSpamBot(discord.Client):
                 message.id,
                 self._format_action_taken(delete_result, action_result),
             )
-            logger.info("Message %s timing (hash): %s", message.id, timing.describe())
+            self._log_catch(message.id, "hash", timing, edit)
 
             if self._report_allowed(guild.id, message.author.id, settings):
                 logger.info("Report sent (hash match) for message %s", message.id)
@@ -445,7 +475,7 @@ class CryptoSpamBot(discord.Client):
         else:
             delete_result = await safe_delete(message)
             timing.deleted = time.time()
-        logger.info("Message %s timing (vision): %s", message.id, timing.describe())
+        self._log_catch(message.id, "vision", timing, edit)
         author_roles = await self._format_author_roles(guild, message.author)
         if decision.confidence_band.value == "high":
             logger.info("Message %s high confidence scam", message.id)
@@ -744,14 +774,16 @@ class CryptoSpamBot(discord.Client):
         author_roles = author_roles_override or await self._format_author_roles(message.guild, author)
         removed_after = None
         if timing is not None and timing.deleted is not None:
-            removed_after = timing.deleted - timing.posted
+            removed_after = timing.deleted - timing.start
         card = card_text(
             message,
             author,
             author_roles,
             reason=reason,
             suggestion=suggested_next_step(new_hash_count, needs_review),
-            outcome=describe_outcome(deleted, removed_after, action_result),
+            outcome=describe_outcome(
+                deleted, removed_after, action_result, edited=timing is not None and timing.edited
+            ),
             deleted=deleted,
             needs_review=needs_review,
         )

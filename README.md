@@ -21,7 +21,7 @@ These scams are repetitive, but hard to catch with the native Discord Automodera
   - Elsewhere, images from one account count together across its posts for two minutes once those posts span two channels, so a scam sprayed as single-image posts still reaches the minimum. `SPLIT_POST_MIN_CHANNELS` sets the channel count.
   - This uses `gpt-6-luna` by default with reasoning off, which analyzes about 100 images per $0.01 after automatic resizing.
 - `/add_hash` slash command lets mods upload an image to add its hash to the auto-delete/kick list.
-- Posts a report card to the mod channel, built with Discord components v2: a link to the post, how many seconds after posting it was removed, why it was caught, and the images. When some of the images are not on the denylist yet, the card says so and offers an Add hashes button. Every card also has a False positive button, which greys the card out and takes Add hashes away so a mistake can't end up on the denylist.
+- Posts a report card to the mod channel, built with Discord components v2: a link to the post, how many seconds it was up (from the edit, if that's what added the images), why it was caught, and the images. When some of the images are not on the denylist yet, the card says so and offers an Add hashes button. Every card also has a False positive button, which greys the card out and takes Add hashes away so a mistake can't end up on the denylist.
 
 ## Screenshots
 

@@ -31,7 +31,7 @@ def _bot() -> CryptoSpamBot:
     bot.seen_images = SeenImages()
     bot.scanned = []
 
-    async def record(message):
+    async def record(message, **_):
         bot.scanned.append([a.id for a in message.attachments])
 
     bot._process_message = record

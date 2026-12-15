@@ -103,7 +103,7 @@ def test_an_image_link_unfurled_after_posting_is_scanned() -> None:
     bot.seen_images = SeenImages()
     scanned = []
 
-    async def record(message, force_scan=False):
+    async def record(message, **_):
         scanned.append(message.id)
 
     bot._process_message = record

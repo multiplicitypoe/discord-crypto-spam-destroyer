@@ -83,9 +83,11 @@ def describe_action(action_result: str | None) -> str | None:
     return _ACTIONS.get(action_result, action_result)
 
 
-def describe_outcome(deleted: bool, removed_after_s: float | None, action_result: str | None) -> str:
+def describe_outcome(
+    deleted: bool, removed_after_s: float | None, action_result: str | None, edited: bool = False
+) -> str:
     if deleted and removed_after_s is not None:
-        head = f"Removed **{removed_after_s:.2f}s** after it was posted"
+        head = f"Removed **{removed_after_s:.2f}s** after it was {'edited' if edited else 'posted'}"
     elif deleted:
         head = "Removed"
     else:
