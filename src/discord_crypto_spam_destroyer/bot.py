@@ -16,6 +16,7 @@ from discord_crypto_spam_destroyer.utils.image import DownloadedImage
 from discord_crypto_spam_destroyer.discord_ui.mod_report import (
     ADD_HASHES_ID,
     FALSE_POSITIVE_ID,
+    UNDO_FALSE_POSITIVE_ID,
     RETIRED_BUTTON_IDS,
     button_ids,
     gallery_urls,
@@ -1061,8 +1062,12 @@ class CryptoSpamBot(discord.Client):
             if record.card is not None:
                 # The view only routes the button press; the card is redrawn
                 # from the clicked message, so no images are needed here.
-                self.add_view(ReportCard(record.card, [], actions), message_id=record.message_id)
-                if FALSE_POSITIVE_ID not in button_ids(report_message):
+                buttons = button_ids(report_message)
+                marked_by = "A mod" if UNDO_FALSE_POSITIVE_ID in buttons else None
+                self.add_view(
+                    ReportCard(record.card, [], actions, marked_by=marked_by), message_id=record.message_id
+                )
+                if marked_by is None and FALSE_POSITIVE_ID not in buttons:
                     # Posted before the button existed. Redraw it with its images.
                     redrawn = ReportCard(record.card, gallery_urls(report_message), actions)
                     cards_missing_false_positive.append((report_message, redrawn))

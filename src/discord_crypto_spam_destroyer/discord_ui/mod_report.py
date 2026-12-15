@@ -9,7 +9,8 @@ ever marked a card that had nothing left to do, so they are gone.
 "False positive" is on every card. The scan once kicked a member for two poe2db
 screenshots, and that card still offered to put both on the denylist, where they
 would have banned the next person to post them. Pressing it takes the Add hashes
-button away and greys the card out.
+button away and greys the card out. It is easy to press by accident, so the
+greyed card has an Undo button that puts the card back as it was.
 """
 from __future__ import annotations
 
@@ -29,7 +30,8 @@ logger = logging.getLogger("discord_crypto_spam_destroyer")
 
 ADD_HASHES_ID = "report_add_hashes"
 FALSE_POSITIVE_ID = "report_false_positive"
-CARD_BUTTON_IDS = frozenset({ADD_HASHES_ID, FALSE_POSITIVE_ID})
+UNDO_FALSE_POSITIVE_ID = "report_undo_false_positive"
+CARD_BUTTON_IDS = frozenset({ADD_HASHES_ID, FALSE_POSITIVE_ID, UNDO_FALSE_POSITIVE_ID})
 # Buttons on the older embed cards, stripped from them when the bot restarts.
 RETIRED_BUTTON_IDS = frozenset({"report_kick", "report_ban", "report_ignore"})
 
@@ -161,10 +163,15 @@ class ReportCard(ui.LayoutView):
         image_urls: Sequence[str],
         actions: HashActions | None = None,
         note: str | None = None,
+        marked_by: str | None = None,
     ) -> None:
+        """marked_by is the mod who called it a false positive; the card is then drawn greyed out with Undo."""
         super().__init__(timeout=None)
-        self.card = card
+        self.card = card  # always the card as first posted, so Undo can put it back
         self.actions = actions
+        if marked_by is not None:
+            card = false_positive_card(card)
+            note = f"-# {marked_by} marked this a false positive. Nothing from it went on the denylist."
 
         heading = f"### [{card['title']}]({card['message_url']})\n{card['author_line']}"
         if card.get("roles"):
@@ -181,6 +188,12 @@ class ReportCard(ui.LayoutView):
         if note:
             children.append(ui.Separator())
             children.append(ui.TextDisplay(note))
+            if marked_by is not None and actions is not None:
+                undo: ui.Button = ui.Button(
+                    label="Undo", style=discord.ButtonStyle.secondary, custom_id=UNDO_FALSE_POSITIVE_ID
+                )
+                undo.callback = self._undo_false_positive
+                children.append(ui.ActionRow(undo))
         else:
             buttons: list[ui.Button] = []
             if card.get("suggestion"):
@@ -228,7 +241,6 @@ class ReportCard(ui.LayoutView):
             self.actions.report_store.delete_report(self.actions.record.message_id)
         self.stop()
 
-
     async def _false_positive(self, interaction: discord.Interaction) -> None:
         if self.actions is None or not await _is_mod(interaction, self.actions):
             return
@@ -239,14 +251,22 @@ class ReportCard(ui.LayoutView):
         )
         image_urls = gallery_urls(interaction.message) if interaction.message else []
         actor = interaction.user.mention if interaction.user else "Someone"
-        redrawn = ReportCard(
-            false_positive_card(self.card),
-            image_urls,
-            note=f"-# {actor} marked this a false positive. Nothing from it went on the denylist.",
+        # The report stays in the store, so Undo still works after a restart.
+        await interaction.response.edit_message(
+            view=ReportCard(self.card, image_urls, self.actions, marked_by=actor)
         )
-        await interaction.response.edit_message(view=redrawn)
-        if self.actions.record is not None:
-            self.actions.report_store.delete_report(self.actions.record.message_id)
+        self.stop()
+
+    async def _undo_false_positive(self, interaction: discord.Interaction) -> None:
+        if self.actions is None or not await _is_mod(interaction, self.actions):
+            return
+        logger.info(
+            "Mod action: false positive undone by %s on report %s",
+            interaction.user,
+            interaction.message.id if interaction.message else None,
+        )
+        image_urls = gallery_urls(interaction.message) if interaction.message else []
+        await interaction.response.edit_message(view=ReportCard(self.card, image_urls, self.actions))
         self.stop()
 
 

@@ -4,12 +4,18 @@ Confidence, an empty indicators line and an empty to-do line are left off, the
 message link is the title, Add hashes shows only when there are images to add,
 and False positive is always there.
 """
+import asyncio
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+from discord_crypto_spam_destroyer.bot import CryptoSpamBot
+from discord_crypto_spam_destroyer.discord_ui import mod_report
+from discord_crypto_spam_destroyer.discord_ui.report_store import ReportRecord, ReportStore
 from discord_crypto_spam_destroyer.discord_ui.mod_report import (
     ADD_HASHES_ID,
     FALSE_POSITIVE_ID,
+    UNDO_FALSE_POSITIVE_ID,
     HashActions,
     ReportCard,
     attachment_names,
@@ -78,16 +84,92 @@ def test_a_card_with_images_to_add_offers_both_buttons():
     assert _button_ids(view) == {ADD_HASHES_ID, FALSE_POSITIVE_ID}
 
 
-def test_a_false_positive_card_offers_nothing_to_add_and_says_who_marked_it():
-    from discord_crypto_spam_destroyer.discord_ui.mod_report import false_positive_card
-
-    card = false_positive_card(_card(suggestion=suggested_next_step(2, False)))
-    view = ReportCard(card, ["attachment://image_1.png"], None, note="-# <@1> marked this a false positive.")
+def test_a_false_positive_card_offers_only_undo_and_says_who_marked_it():
+    view = ReportCard(_card(suggestion=suggested_next_step(2, False)), ["attachment://image_1.png"], _actions(2),
+                      marked_by="<@1>")
     text = _text(view)
-    assert not view.has_button
+    assert _button_ids(view) == {UNDO_FALSE_POSITIVE_ID}
     assert "To do" not in text
-    assert "Crypto scam removed" not in text
-    assert "<@1> marked this a false positive" in text
+    assert "<@1>" in text
+
+
+class _Presses:
+    """Presses buttons the way Discord does: by custom id, through discord.py's own view store."""
+
+    def __init__(self, view, monkeypatch):
+        import discord
+        from discord.ui.view import ViewStore
+
+        monkeypatch.setattr(mod_report, "_is_mod", self._yes)
+        self.store = ViewStore(SimpleNamespace())
+        self.message = SimpleNamespace(id=7, components=[], attachments=[], flags=discord.MessageFlags(components_v2=True))
+        self.shown = view
+        self.store.add_view(view, 7)
+
+    async def _yes(self, *_):
+        return True
+
+    async def _edit(self, *, view):
+        self.shown = view
+        if not view.is_finished() and view.is_dispatchable():
+            self.store.add_view(view, 7)
+
+    async def press(self, custom_id):
+        item = self.store._views.get(7, {}).get((2, custom_id))
+        assert item is not None, f"nothing is listening for {custom_id}"
+        await item.callback(SimpleNamespace(
+            message=self.message, user=SimpleNamespace(mention="<@1>"),
+            response=SimpleNamespace(edit_message=self._edit)))
+
+
+def test_a_false_positive_press_can_be_undone_and_made_again(monkeypatch):
+    async def run():
+        live = ReportCard(_card(suggestion=suggested_next_step(2, False)), [], _actions(2))
+        mod = _Presses(live, monkeypatch)
+        before = _text(live), _button_ids(live)
+        for _ in range(2):
+            await mod.press(FALSE_POSITIVE_ID)
+            assert _button_ids(mod.shown) == {UNDO_FALSE_POSITIVE_ID}
+            await mod.press(UNDO_FALSE_POSITIVE_ID)
+            assert (_text(mod.shown), _button_ids(mod.shown)) == before
+
+    asyncio.run(run())
+
+
+def test_undo_still_works_after_a_restart(monkeypatch, tmp_path):
+    """The bot redraws nothing on restart; it only has to listen for the right button."""
+    async def run():
+        card = _card(suggestion=suggested_next_step(2, False))
+        store = ReportStore(tmp_path / "reports.json")
+        record = ReportRecord(message_id=7, channel_id=1, guild_id=1, author_id=9, mod_role_id=1,
+                              allow_hash_add=True, all_hashes=["a"], created_at=time.time(), card=card)
+        store.save_report(record)
+        actions = HashActions(hash_store=None, all_hashes=["a"], mod_role_id=1, report_store=store, record=record)
+        await _Presses(ReportCard(card, [], actions), monkeypatch).press(FALSE_POSITIVE_ID)
+
+        bot = CryptoSpamBot.__new__(CryptoSpamBot)
+        bot.settings = SimpleNamespace(report_store_ttl_hours=1)
+        bot.report_store = store
+        bot.hash_store = None
+        bot._get_resolved_settings = lambda _: SimpleNamespace(hash_role_ids=())
+        greyed = SimpleNamespace(components=[SimpleNamespace(custom_id=UNDO_FALSE_POSITIVE_ID)])
+
+        async def fetch_message(_):
+            return greyed
+
+        async def fetch_channel(_):
+            return SimpleNamespace(fetch_message=fetch_message)
+
+        listening = []
+        bot._fetch_channel = fetch_channel
+        bot.add_view = lambda view, message_id: listening.append(view)
+        await bot._restore_persistent_views()
+        mod = _Presses(listening[0], monkeypatch)
+        await mod.press(UNDO_FALSE_POSITIVE_ID)
+        assert FALSE_POSITIVE_ID in _button_ids(mod.shown)
+        assert "Crypto scam removed" in _text(mod.shown)
+
+    asyncio.run(run())
 
 
 def test_new_images_get_a_to_do_line_and_the_add_button():
