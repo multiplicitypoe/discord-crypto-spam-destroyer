@@ -1,4 +1,4 @@
-FROM python:3.11-slim-bookworm
+FROM python:3.12-slim-trixie
 
 WORKDIR /app
 
@@ -11,40 +11,14 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 # Override in .env
 
 RUN set -eux; \
-    arch="$(dpkg --print-architecture)"; \
     apt-get update; \
-    if [ "$arch" = "armhf" ]; then \
-        apt-get install -y --no-install-recommends \
-            tzdata \
-            libatomic1 \
-            libfreetype6 \
-            libgcc-s1 \
-            libgfortran5 \
-            libjpeg62-turbo \
-            liblcms2-2 \
-            libopenblas0 \
-            libopenjp2-7 \
-            libstdc++6 \
-            libtiff6 \
-            libwebp7 \
-            libwebpdemux2 \
-            libwebpmux3 \
-            libxcb1 \
-            zlib1g; \
-    else \
-        apt-get install -y --no-install-recommends tzdata; \
-    fi; \
+    apt-get install -y --no-install-recommends tzdata; \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/requirements.txt
 
-RUN set -eux; \
-    extra=""; \
-    if [ "$(dpkg --print-architecture)" = "armhf" ]; then \
-        extra="--extra-index-url https://www.piwheels.org/simple"; \
-    fi; \
-    pip install --no-cache-dir --upgrade pip; \
-    pip install --no-cache-dir --only-binary=:all: $extra -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 
 RUN python -c "import PIL, numpy, scipy, pywt"
 
