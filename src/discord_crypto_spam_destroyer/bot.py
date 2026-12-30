@@ -19,7 +19,9 @@ from discord_crypto_spam_destroyer.discord_ui.mod_report import (
     attachment_names,
     build_files,
     card_text,
+    describe_action,
     describe_outcome,
+    posted_line,
     suggested_next_step,
 )
 from discord_crypto_spam_destroyer.discord_ui.report_store import ReportRecord, ReportStore
@@ -27,6 +29,7 @@ from discord_crypto_spam_destroyer.hashes.phash import compute_phash_or_none, co
 from discord_crypto_spam_destroyer.hashes.store import FileHashStore, is_degenerate_phash, match_hashes
 from discord_crypto_spam_destroyer.moderation.actions import apply_high_action, safe_delete
 from discord_crypto_spam_destroyer.moderation.decision import decision_from_result
+from discord_crypto_spam_destroyer.moderation.disguised_links import disguised_link_host
 from discord_crypto_spam_destroyer.moderation.whitelist import is_channel_in_list
 from discord_crypto_spam_destroyer.moderation.permissions import may_add_hashes
 from discord_crypto_spam_destroyer.moderation.seen_images import SeenImages
@@ -73,6 +76,24 @@ class _Timing:
         return ", ".join(parts)
 
 
+class _ReportedRun:
+    """One account's removed posts in a row, which share a single report card."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.last = time.monotonic()
+        self.posts: dict[int, discord.Message] = {}
+        self.view: ReportCard | None = None
+        self.sent: discord.Message | None = None
+
+    def posted_line(self) -> str:
+        posts = [self.posts[message_id] for message_id in sorted(self.posts)]
+        return posted_line([post.channel for post in posts], posts[0].created_at)
+
+
+# A post this long after an account's last one starts a new run.
+RUN_WINDOW_S = 120.0
+
 # How far back to look for posts missed while the bot was offline.
 CATCH_UP_MINUTES = 15
 
@@ -89,6 +110,7 @@ class CryptoSpamBot(discord.Client):
         )
         self.tree = app_commands.CommandTree(self)
         self._report_cooldown: dict[tuple[int, int], float] = {}
+        self._reported_runs: dict[tuple[int, int], _ReportedRun] = {}
         self._action_cooldown: dict[tuple[int, int], float] = {}
         self._action_locks: dict[tuple[int, int], asyncio.Lock] = {}
         self._settings_cache: dict[int, ResolvedSettings] = {}
@@ -353,32 +375,45 @@ class CryptoSpamBot(discord.Client):
             )
             self._log_catch(message.id, "hash", timing, edit)
 
-            if self._report_allowed(guild.id, message.author.id, settings):
-                logger.info("Report sent (hash match) for message %s", message.id)
-                known = len(match.matched_hashes)
-                await self._send_report(
-                    message,
-                    message.author,
-                    vision_result=None,
-                    downloaded=downloaded,
-                    all_hashes=phashes,
-                    reason_override=(
-                        f"Known scam image: {known} of {len(phashes)} "
-                        f"{'image is' if len(phashes) == 1 else 'images are'} on the denylist"
-                    ),
-                    deleted=delete_result,
-                    action_result=action_result,
-                    timing=timing,
-                    # The rest of the post is usually not on the list yet, so
-                    # leave the button available for those images too.
-                    allow_hash_add=bool(match.unmatched_hashes),
-                    needs_review=False,
-                    author_roles_override=author_roles,
-                )
+            known = len(match.matched_hashes)
+            await self._report(
+                message,
+                settings,
+                downloaded=downloaded,
+                all_hashes=phashes,
+                reason=(
+                    f"Known scam image: {known} of {len(phashes)} "
+                    f"{'image is' if len(phashes) == 1 else 'images are'} on the denylist"
+                ),
+                deleted=delete_result,
+                action_result=action_result,
+                timing=timing,
+                # The rest of the post is usually not on the list yet, so
+                # leave the button available for those images too.
+                allow_hash_add=bool(match.unmatched_hashes),
+                needs_review=False,
+                author_roles=author_roles,
+            )
             return
 
         # No hash is not a reason to stop: an image whose hash timed out or
         # could not be computed still goes to the OpenAI scan below.
+
+        # A link that hides its site is enough to remove the post. The scan still
+        # runs, and only decides whether the author is kicked.
+        link_host = disguised_link_host(message)
+        if link_host is not None and await self._is_moderator(message, settings):
+            link_host = None
+        delete_result: bool | None = None
+        if link_host is not None:
+            logger.info("Message %s has a disguised link to %s", message.id, link_host)
+            timing.matched = time.time()
+            if is_allowlisted:
+                delete_result = False
+            else:
+                delete_result = await safe_delete(message)
+                timing.deleted = time.time()
+            self._log_catch(message.id, "disguised link", timing, edit)
 
         selection = select_images(
             [a.url for a in attachments],
@@ -389,7 +424,7 @@ class CryptoSpamBot(discord.Client):
         recent_total, recent_channels = self.recent_images.record(
             burst_key, message, len(attachments), time.monotonic()
         )
-        if selection.qualifies or force_scan:
+        if selection.qualifies or force_scan or link_host is not None:
             self.recent_images.mark_scanned(burst_key, message.id)
         elif (
             settings.split_post_min_channels > 0
@@ -418,114 +453,122 @@ class CryptoSpamBot(discord.Client):
                 )
             return
 
-        if settings.hash_only_mode:
-            if settings.debug_logs:
-                logger.info("Message %s skipped: hash-only mode", message.id)
-            return
-
-        if not settings.openai_api_key:
-            if settings.debug_logs:
-                logger.info("Message %s skipped: OPENAI_API_KEY not set", message.id)
-            return
-
-        vision_start = time.monotonic()
-        try:
-            vision_result = await self._classify_images(message.id, settings, downloaded)
-        except Exception:
-            logger.exception("OpenAI vision classification failed")
-            return
-        if settings.debug_logs:
+        vision_result = await self._scan(message.id, settings, downloaded)
+        decision = None
+        if vision_result is not None:
             logger.info(
-                "Message %s vision classification took %.2fs",
+                "Message %s vision result: scam=%s confidence=%.2f",
                 message.id,
-                time.monotonic() - vision_start,
+                vision_result.is_crypto_scam,
+                vision_result.confidence,
             )
-            logger.info(
-                "Message %s total processing time %.2fs",
-                message.id,
-                time.monotonic() - handler_start,
+            decision = decision_from_result(
+                vision_result,
+                settings.confidence_high,
+                settings.confidence_medium,
             )
-
-        logger.info(
-            "Message %s vision result: scam=%s confidence=%.2f",
-            message.id,
-            vision_result.is_crypto_scam,
-            vision_result.confidence,
-        )
-
-        decision = decision_from_result(
-            vision_result,
-            settings.confidence_high,
-            settings.confidence_medium,
-        )
-        if not decision.is_scam:
-            if settings.debug_logs:
+        flagged = decision is not None and decision.is_scam
+        if not flagged and link_host is None:
+            if settings.debug_logs and decision is not None:
                 logger.info("Message %s not flagged: %s", message.id, decision.reason)
             return
 
-        timing.matched = time.time()
-        if is_allowlisted:
-            delete_result = False
-        else:
-            delete_result = await safe_delete(message)
-            timing.deleted = time.time()
-        self._log_catch(message.id, "vision", timing, edit)
-        author_roles = await self._format_author_roles(guild, message.author)
-        if decision.confidence_band.value == "high":
-            logger.info("Message %s high confidence scam", message.id)
+        if link_host is None:
+            timing.matched = time.time()
             if is_allowlisted:
-                action_result = "report only (allowlisted)"
+                delete_result = False
             else:
-                action_result = await self._apply_high_action_with_mod_check(
-                    guild,
-                    message.author,
-                    confidence=vision_result.confidence,
-                    reason="High confidence crypto scam",
-                    settings=settings,
-                )
-            logger.info(
-                "Message %s action outcome: %s",
-                message.id,
-                self._format_action_taken(delete_result, action_result),
-            )
-            if settings.report_high and self._report_allowed(guild.id, message.author.id, settings):
-                logger.info("Report sent (high confidence) for message %s", message.id)
-                await self._send_report(
-                    message,
-                    message.author,
-                    vision_result,
-                    downloaded,
-                    phashes,
-                    deleted=delete_result,
-                    action_result=action_result,
-                    timing=timing,
-                    allow_hash_add=True,
-                    needs_review=False,
-                    author_roles_override=author_roles,
-                )
-            return
+                delete_result = await safe_delete(message)
+                timing.deleted = time.time()
+            self._log_catch(message.id, "vision", timing, edit)
+        author_roles = await self._format_author_roles(guild, message.author)
 
-        if settings.action_medium == "delete_only" and not is_allowlisted:
+        high = flagged and decision.confidence_band.value == "high"
+        action_result = None
+        if is_allowlisted:
+            action_result = "report only (allowlisted)" if high else None
+        elif high:
+            action_result = await self._apply_high_action_with_mod_check(
+                guild,
+                message.author,
+                confidence=vision_result.confidence,
+                reason="High confidence crypto scam",
+                settings=settings,
+            )
+        elif link_host is not None:
+            action_result = "author not kicked"
+        logger.info(
+            "Message %s action outcome: %s",
+            message.id,
+            self._format_action_taken(bool(delete_result), action_result),
+        )
+
+        if high and not settings.report_high:
+            return
+        if not high and link_host is None and settings.action_medium == "delete_only" and not is_allowlisted:
             if settings.debug_logs:
                 logger.info("Message %s deleted without report", message.id)
             return
 
-        if self._report_allowed(guild.id, message.author.id, settings):
-            logger.info("Report sent (medium confidence) for message %s", message.id)
-            await self._send_report(
-                message,
-                message.author,
-                vision_result,
-                downloaded,
-                phashes,
-                deleted=delete_result,
-                action_result=None,
-                timing=timing,
-                allow_hash_add=True,
-                needs_review=True,
-                author_roles_override=author_roles,
-            )
+        reasons = []
+        if link_host is not None:
+            reasons.append(f"Disguised link to `{link_host}`")
+        if flagged:
+            reasons.append("Flagged by the OpenAI scan: " + ("; ".join(vision_result.reasons) or "no reason given"))
+        elif vision_result is not None:
+            reasons.append("The OpenAI scan didn't flag the image")
+        else:
+            reasons.append("The image wasn't scanned")
+        await self._report(
+            message,
+            settings,
+            downloaded=downloaded,
+            all_hashes=phashes,
+            reason="\n".join(reasons),
+            deleted=bool(delete_result),
+            action_result=action_result,
+            timing=timing,
+            allow_hash_add=True,
+            needs_review=not high,
+            author_roles=author_roles,
+        )
 
+    async def _scan(
+        self, message_id: int, settings: ResolvedSettings, downloaded: list[DownloadedImage]
+    ) -> VisionResult | None:
+        """The OpenAI verdict, or None when the scan is off or failed."""
+        if settings.hash_only_mode or not settings.openai_api_key:
+            if settings.debug_logs:
+                logger.info(
+                    "Message %s not scanned: %s",
+                    message_id,
+                    "hash-only mode" if settings.hash_only_mode else "OPENAI_API_KEY not set",
+                )
+            return None
+        started = time.monotonic()
+        try:
+            result = await self._classify_images(message_id, settings, downloaded)
+        except Exception:
+            logger.exception("OpenAI vision classification failed")
+            return None
+        if settings.debug_logs:
+            logger.info("Message %s vision classification took %.2fs", message_id, time.monotonic() - started)
+        return result
+
+    async def _is_moderator(self, message: discord.Message, settings: ResolvedSettings) -> bool:
+        """Mods paste and forward scams to each other, links included.
+
+        Manage Messages in the channel counts too: a server can give its staff
+        that per channel and nothing server-wide.
+        """
+        member = message.author
+        if not hasattr(member, "guild_permissions"):
+            member = await self._get_member(message.guild, member.id)
+        if member is None:
+            return False
+        if may_add_hashes(member, settings.mod_role_id, settings.hash_role_ids):
+            return True
+        return bool(message.channel.permissions_for(member).manage_messages)
 
     async def _fetch_and_hash(
         self,
@@ -729,32 +772,73 @@ class CryptoSpamBot(discord.Client):
             return best_non_scam
         raise RuntimeError("No images available for classification")
 
+    async def _report(
+        self,
+        message: discord.Message,
+        settings: ResolvedSettings,
+        *,
+        action_result: str | None,
+        needs_review: bool,
+        **details,
+    ) -> None:
+        """Post a report card, or add this post's channel to the card its run already has."""
+        key = (message.guild.id, message.author.id)
+        now = time.monotonic()
+        for idle in [k for k, r in self._reported_runs.items() if now - r.last > RUN_WINDOW_S]:
+            del self._reported_runs[idle]
+        run = self._reported_runs.setdefault(key, _ReportedRun())
+        run.last = now
+        async with run.lock:
+            if self._report_allowed(message.guild.id, message.author.id, settings):
+                run.posts = {message.id: message}
+                await self._send_report(
+                    message, run, action_result=action_result, needs_review=needs_review, **details
+                )
+                logger.info("Report sent for message %s", message.id)
+                return
+            if run.view is None or run.sent is None:
+                return
+            run.posts[message.id] = message
+            card = run.view.actions.card
+            changes = {}
+            if card["footer"] != run.posted_line():
+                changes["footer"] = run.posted_line()
+            if card["needs_review"] and not needs_review:
+                # A later post in the run settled it.
+                action = describe_action(action_result)
+                changes |= {
+                    "needs_review": False,
+                    "reason": details["reason"],
+                    "suggestion": suggested_next_step(run.view.actions.new_hashes or 0, False),
+                    "outcome": " · ".join(filter(None, [card["outcome"].split(" · ")[0], action])),
+                }
+            if not changes:
+                return
+            try:
+                await run.view.amend(run.sent, changes)
+            except discord.HTTPException:
+                logger.exception("Report card %s could not be updated", run.sent.id)
+
     async def _send_report(
         self,
         message: discord.Message,
-        author: discord.abc.User,
-        vision_result: VisionResult | None,
+        run: _ReportedRun,
+        *,
         downloaded: list[DownloadedImage],
         all_hashes: list[str],
-        reason_override: str | None = None,
-        deleted: bool = False,
-        action_result: str | None = None,
-        timing: "_Timing | None" = None,
-        allow_hash_add: bool = True,
-        needs_review: bool = False,
-        author_roles_override: str | None = None,
+        reason: str,
+        deleted: bool,
+        action_result: str | None,
+        timing: _Timing,
+        allow_hash_add: bool,
+        needs_review: bool,
+        author_roles: str,
     ) -> None:
-        if message.guild is None:
-            return
         settings = self._get_resolved_settings(message.guild.id)
         channel = await self._resolve_mod_channel(message.guild, settings)
         if channel is None:
             await self._warn_missing_mod_channel(message.guild, settings)
             return
-        if vision_result:
-            reason = "Flagged by the OpenAI scan: " + ("; ".join(vision_result.reasons) or "no reason given")
-        else:
-            reason = reason_override or "Known scam image"
         # What is left to do, worked out from the state rather than fixed at the
         # call site, so a card never says "nothing to do" while images are
         # still missing from the denylist.
@@ -765,21 +849,17 @@ class CryptoSpamBot(discord.Client):
         new_hash_count = (
             len({phash for phash in all_hashes if phash not in known}) if allow_hash_add else 0
         )
-        author_roles = author_roles_override or await self._format_author_roles(message.guild, author)
-        removed_after = None
-        if timing is not None and timing.deleted is not None:
-            removed_after = timing.deleted - timing.start
+        removed_after = timing.deleted - timing.start if timing.deleted is not None else None
         card = card_text(
             message,
-            author,
+            message.author,
             author_roles,
             reason=reason,
             suggestion=suggested_next_step(new_hash_count, needs_review),
-            outcome=describe_outcome(
-                deleted, removed_after, action_result, edited=timing is not None and timing.edited
-            ),
+            outcome=describe_outcome(deleted, removed_after, action_result, edited=timing.edited),
             deleted=deleted,
             needs_review=needs_review,
+            footer=run.posted_line(),
         )
         actions = HashActions(
             hash_store=self.hash_store,
@@ -795,14 +875,11 @@ class CryptoSpamBot(discord.Client):
             actions,
         )
         sent_message = await channel.send(view=view, files=build_files(downloaded))
-        if not view.has_button:
-            # Nothing to press, so nothing to restore after a restart.
-            return
         record = ReportRecord(
             message_id=sent_message.id,
             channel_id=channel.id,
             guild_id=message.guild.id,
-            author_id=author.id,
+            author_id=message.author.id,
             mod_role_id=settings.mod_role_id,
             allow_hash_add=allow_hash_add,
             all_hashes=list(all_hashes),
@@ -811,6 +888,7 @@ class CryptoSpamBot(discord.Client):
         )
         self.report_store.save_report(record)
         actions.record = record
+        run.view, run.sent = view, sent_message
 
     async def _register_commands(self) -> None:
         command = app_commands.Command(

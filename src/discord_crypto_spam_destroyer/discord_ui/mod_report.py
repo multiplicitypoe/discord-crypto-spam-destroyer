@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Sequence
 
 import discord
@@ -93,6 +94,12 @@ def describe_outcome(
     return f"{head} · {action}" if action else head
 
 
+def posted_line(channels: Sequence[object], when: datetime) -> str:
+    """Where a run of posts went, each channel once, and when it started."""
+    mentions = list(dict.fromkeys(getattr(channel, "mention", "#unknown") for channel in channels))
+    return f"Posted in {', '.join(mentions)} {discord.utils.format_dt(when, 'f')}"
+
+
 def card_text(
     message: discord.Message,
     author: discord.abc.User,
@@ -103,10 +110,10 @@ def card_text(
     outcome: str,
     deleted: bool,
     needs_review: bool,
+    footer: str | None = None,
 ) -> dict:
     """Everything the card says, as plain data, so it can be stored and redrawn."""
     roles = author_roles.strip().removeprefix("(").removesuffix(")")
-    channel = getattr(message.channel, "mention", "#unknown")
     return {
         "title": "Crypto scam removed" if deleted else "Possible crypto scam",
         "message_url": message.jump_url,
@@ -115,7 +122,7 @@ def card_text(
         "outcome": outcome,
         "reason": reason,
         "suggestion": suggestion,
-        "footer": f"Posted in {channel} {discord.utils.format_dt(message.created_at, 'f')}",
+        "footer": footer or posted_line([message.channel], message.created_at),
         "needs_review": needs_review,
     }
 
@@ -218,6 +225,13 @@ class ReportCard(ui.LayoutView):
         button: ui.Button = ui.Button(label=label, style=style, custom_id=custom_id)
         button.callback = callback
         return button
+
+    async def amend(self, sent: discord.Message, changes: dict) -> None:
+        """Change what the posted card says, keeping anything mods have pressed on it."""
+        # Fetched so the images carry URLs Discord has finished hosting.
+        current = await sent.channel.fetch_message(sent.id)
+        self._save({**self.actions.card, **changes})
+        await current.edit(view=ReportCard(self.actions.card, gallery_urls(current), self.actions))
 
     @property
     def has_button(self) -> bool:

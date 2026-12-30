@@ -128,6 +128,7 @@ def harness(env, tmp_path, monkeypatch):
     bot.seen_images = SeenImages()
 
     bot.recent_images = RecentImagePosts()
+    bot._reported_runs = {}
     bot.settings = load_settings()
     bot.hash_store = FileHashStore(Path(tmp_path / "bad_hashes.txt"))
     bot._settings_cache = {}

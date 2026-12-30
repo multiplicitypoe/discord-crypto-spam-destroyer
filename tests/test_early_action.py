@@ -76,6 +76,7 @@ def harness(monkeypatch, tmp_path):
     bot.seen_images = SeenImages()
 
     bot.recent_images = RecentImagePosts()
+    bot._reported_runs = {}
     bot.settings = load_settings()
     bot.hash_store = FileHashStore(bad)
     bot._settings_cache = {}
@@ -197,6 +198,7 @@ def test_parallel_scan_returns_on_the_first_confident_scam(monkeypatch):
     bot = CryptoSpamBot.__new__(CryptoSpamBot)
     bot.seen_images = SeenImages()
     bot.recent_images = RecentImagePosts()
+    bot._reported_runs = {}
     settings = SimpleNamespace(openai_api_key="k", parallel_image_classification=True,
                                openai_max_image_dim=512, openai_image_detail="low",
                                openai_model="m", debug_logs=False, confidence_high=0.85)
